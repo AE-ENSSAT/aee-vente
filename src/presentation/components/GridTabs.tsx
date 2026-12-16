@@ -1,5 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
+import {
+	Pressable,
+	ScrollView,
+	type ScrollViewInstance,
+	StyleSheet,
+	Text,
+} from 'react-native';
 import { APP_MARGIN, FONT } from '../theme';
 
 /** Gap between pills, reused as the bar's bottom padding (separation from the grid). */
@@ -21,7 +27,7 @@ interface Props {
  * the bar, clamped at the ends.
  */
 export function GridTabs({ tabs, selectedId, onSelect }: Props) {
-	const scrollRef = useRef<ScrollView>(null);
+	const scrollRef = useRef<ScrollViewInstance>(null);
 	const centers = useRef<Record<string, number>>({});
 	const viewport = useRef(0);
 

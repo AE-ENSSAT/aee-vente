@@ -47,10 +47,19 @@ function createAxiosInstance(): AxiosInstance {
 		// payment's confirmation off a dead token.
 		if (apiSession.isExpiring()) {
 			await apiSession.refresh();
-			// Renewal failed and cleared the session: the request could only 401. (A refresh
-			// that merely couldn't run leaves the token in place and falls through.)
+			// Renewal was rejected and cleared the session: the request could only 401.
 			if (!apiSession.getAccessToken()) {
 				throw new ApiError('Session expirée. Reconnectez-vous.', 401);
+			}
+			// Renewal couldn't reach Keycloak: a network error, not a sign-out. The session
+			// stays, and the next request tries again.
+			if (apiSession.isExpiring()) {
+				throw new ApiError(
+					'Serveur injoignable. Vérifiez votre connexion.',
+					null,
+					[],
+					true,
+				);
 			}
 		}
 		const token = apiSession.getAccessToken();

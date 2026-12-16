@@ -36,6 +36,9 @@ bun run check-format  # biome format          (no writes)
 ```
 
 Biome config ([biome.json](biome.json)): **tab indent, width 4, single quotes**. Match it.
+Markdown and YAML formatting are switched off (Biome 2.6 added them; the docs keep their
+own wrapping). TypeScript stays on **6.0.x**: Expo SDK 58 does not support 7 yet
+(`bunx expo install --check` flags it).
 ([app/index.tsx](app/index.tsx) has some pre-existing format deviations unrelated to most
 changes — don't reflexively reformat the whole file.)
 
@@ -52,9 +55,13 @@ quirk, a contract the types don't carry, a trade-off that looks wrong until expl
 - Deleting a comment your change made stale is part of the change. A wrong comment costs
   more than no comment.
 
-Must run on a **real device**: the SumUp iOS xcframework excludes the arm64 simulator
-slice, and both SDKs do device attestation. **Tap to Pay additionally needs a RELEASE
-build with Developer Options/USB debugging OFF**; the Bluetooth reader works in debug.
+Must run on a **real device**: both SDKs do device attestation and need NFC/Bluetooth
+(the app builds for the simulator but cannot pay there). **Tap to Pay additionally needs a
+RELEASE build with Developer Options/USB debugging OFF**; the Bluetooth reader works in debug.
+
+Building with **Xcode 27 needs Expo SDK 58+**: on iOS 27, an app built against the iOS 27
+SDK without the UIScene life cycle is killed at launch. Expo 58's prebuild generates the
+`SceneDelegate` and `UIApplicationSceneManifest`; older SDKs crash on launch.
 
 ## App architecture (the Expo app)
 
@@ -122,10 +129,9 @@ resumed at start-up skips it;
 - **Basket** — a floating [BasketFab](src/presentation/components/BasketFab.tsx) opens a
   native bottom sheet ([BasketSheet.tsx](src/presentation/components/BasketSheet.tsx)) built
   on **`@lodev09/react-native-true-sheet`** (detents `[0.7, 1]` — 0.7 default, drag to full
-  screen; pinned header/footer, only the list scrolls). Rows support **swipe-to-delete** via
-  `react-native-gesture-handler`'s `ReanimatedSwipeable`; on Android the sheet content needs
-  its **own** `GestureHandlerRootView` (it renders in a separate window, outside the app
-  root's).
+  screen; pinned header/footer, only the list scrolls). true-sheet 4 has no `scrollable`
+  prop: pass `scrollableRef` pointing at the sheet's `ScrollView` (as `BasketSheet` and
+  `PaymentSheet` do), or nested scrolling breaks.
 - [PayButtons](src/presentation/components/PayButtons.tsx) drive `useCheckout`; the Tap to
   Pay label is per-platform (iPhone / Android). Only the rails
   `GET /payment-method-config` reports as enabled are rendered.
@@ -231,8 +237,19 @@ job of the two native facades, which return result maps with identical keys.
 
 | | iOS | Android |
 |---|---|---|
-| SDKs | **one** `SumUpSDK` | **two**: `com.sumup.tap-to-pay:utopia-sdk` 1.1.2 + `com.sumup:merchant-sdk` 7.1.0 |
+| SDKs | **one** `SumUpSDK` 7.3.0 | **two**: `com.sumup.tap-to-pay:utopia-sdk` 1.1.7 + `com.sumup:merchant-sdk` 7.2.0 |
 | Login | one `login(withToken:)` powers **both** methods (~fast) | Tap to Pay: headless `init()`; card reader: **Activity-based** `SumUpAPI.openLoginActivity` — no headless login exists |
+
+SumUp dropped CocoaPods in iOS SDK 7.2.0, and React Native's `spm_dependency` does not embed
+a Swift package's dynamic framework (the app dies at launch). So `SumUpTapToPay.podspec`
+downloads `SumUpSDK.xcframework` from SumUp's GitHub release tag into the module's
+`ios/vendor/` (gitignored) during `pod install` and vendors it. To change the version, edit
+`sumup_sdk_version` in the podspec. On Android, utopia-sdk 1.1.7+ requires
+`CheckoutData.affiliateData` (the affiliate key), and needs Kotlin 2.0+. It also no longer
+protects its own classes from the app's R8, so the module ships `android/consumer-rules.pro`
+(`-keep class com.sumup.taptopay.**`); without it, release builds kill `TapToPayService`
+at start and the pay button spins forever. Debug native issues with
+`adb logcat -s SumUpTapToPay`.
 
 Consequences baked into `SumUpManager.kt`:
 - `login()` logs in **both** methods (iOS parity). Tap to Pay inits headlessly; the card

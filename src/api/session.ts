@@ -4,7 +4,10 @@
  * about Keycloak: the auth service pushes tokens in and registers {@link setRefreshHandler}.
  */
 
-/** Refreshes the access token; resolves the new one, or null when the session is over. */
+/**
+ * Refreshes the access token; resolves the new one, or null when the session is over.
+ * Rejects when the refresh could not run (IdP unreachable): the session is then kept.
+ */
 type RefreshHandler = () => Promise<string | null>;
 
 /** Refresh this early, so a request never leaves with a token that dies in flight. */
@@ -79,21 +82,25 @@ export const apiSession = {
 
 	/**
 	 * Refresh the access token, collapsing concurrent callers onto one exchange.
-	 * Resolves null when there is nothing to refresh or the refresh was rejected —
-	 * in which case the session is cleared and {@link setOnSessionExpired} fires.
+	 * Resolves null when there is nothing to refresh, the refresh was rejected (the session
+	 * is then cleared and {@link setOnSessionExpired} fires), or it could not run (the
+	 * session is kept, still expiring, so the next request tries again).
 	 */
 	async refresh(): Promise<string | null> {
 		if (!refreshHandler) {
 			return null;
 		}
 		if (!inFlightRefresh) {
-			inFlightRefresh = refreshHandler()
-				.catch(() => null)
-				.finally(() => {
-					inFlightRefresh = null;
-				});
+			inFlightRefresh = refreshHandler().finally(() => {
+				inFlightRefresh = null;
+			});
 		}
-		const token = await inFlightRefresh;
+		let token: string | null;
+		try {
+			token = await inFlightRefresh;
+		} catch {
+			return null;
+		}
 		if (!token) {
 			apiSession.clear();
 			onSessionExpired?.();
