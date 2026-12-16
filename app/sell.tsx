@@ -7,6 +7,7 @@ import {
 	type NativeSyntheticEvent,
 	Pressable,
 	ScrollView,
+	type ScrollViewInstance,
 	StyleSheet,
 	Text,
 	useWindowDimensions,
@@ -40,7 +41,7 @@ export default function SellScreen() {
 	const router = useRouter();
 	// Enough scroll room for the last row to clear the floating basket button.
 	const gridBottomInset = useBottomSpace(FAB_GAP) + FAB_SIZE;
-	const pagerRef = useRef<ScrollView>(null);
+	const pagerRef = useRef<ScrollViewInstance>(null);
 	const [selectedId, setSelectedId] = useState<string>('');
 	const [basketOpen, setBasketOpen] = useState(false);
 	const [paymentOpen, setPaymentOpen] = useState(false);

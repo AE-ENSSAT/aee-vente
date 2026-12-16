@@ -1,3 +1,4 @@
+// biome-ignore lint/correctness/useReactNativePlatformComponents: only called behind Platform.OS === 'android' (see requestBluetoothPermissions).
 import { PermissionsAndroid, Platform } from 'react-native';
 import { SUMUP_AFFILIATE_KEY } from '@/constants/sumup';
 import { SumUp } from '@/modules/sumup-tap-to-pay-sdk-react-native';

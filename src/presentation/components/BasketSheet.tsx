@@ -6,6 +6,7 @@ import {
 	type LayoutChangeEvent,
 	Pressable,
 	ScrollView,
+	type ScrollViewInstance,
 	StyleSheet,
 	Text,
 	View,
@@ -48,6 +49,7 @@ export function BasketSheet({
 	onCheckout,
 }: Props) {
 	const sheet = useRef<TrueSheet>(null);
+	const list = useRef<ScrollViewInstance>(null);
 	const presented = useRef(false);
 	const { items, totalCents, itemCount, clear } = useBasket();
 	// The sheet opts out of true-sheet's auto safe-area, so the footer clears the system bar
@@ -96,7 +98,7 @@ export function BasketSheet({
 			detents={[0.7, 1]}
 			insetAdjustment="never"
 			grabber
-			scrollable
+			scrollableRef={list}
 			backgroundColor="#ffffff"
 			onDidDismiss={handleDidDismiss}
 			header={
@@ -148,6 +150,7 @@ export function BasketSheet({
 			}
 		>
 			<ScrollView
+				ref={list}
 				style={styles.list}
 				contentContainerStyle={[
 					styles.listContent,

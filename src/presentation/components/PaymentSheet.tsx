@@ -1,7 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { TrueSheet } from '@lodev09/react-native-true-sheet';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+	Pressable,
+	ScrollView,
+	type ScrollViewInstance,
+	StyleSheet,
+	Text,
+	View,
+} from 'react-native';
 import Animated, {
 	LayoutAnimationConfig,
 	SlideInLeft,
@@ -47,6 +54,7 @@ const SLIDE_MS = 220;
  */
 export function PaymentSheet({ visible, onClose, onPaid }: Props) {
 	const sheet = useRef<TrueSheet>(null);
+	const content = useRef<ScrollViewInstance>(null);
 	const presented = useRef(false);
 	const { totalCents } = useBasket();
 	const { checkout, busy, pendingMethod, error, dismissError } =
@@ -107,7 +115,7 @@ export function PaymentSheet({ visible, onClose, onPaid }: Props) {
 			detents={[1]}
 			insetAdjustment="never"
 			grabber
-			scrollable
+			scrollableRef={content}
 			backgroundColor="#FAF7F2"
 			onDidDismiss={handleDidDismiss}
 			header={
@@ -162,6 +170,7 @@ export function PaymentSheet({ visible, onClose, onPaid }: Props) {
 			}
 		>
 			<ScrollView
+				ref={content}
 				contentContainerStyle={[
 					styles.content,
 					{ paddingBottom: bottomPad },
