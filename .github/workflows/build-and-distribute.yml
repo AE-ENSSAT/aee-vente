@@ -147,6 +147,20 @@ jobs:
             # review-and-roll-out click, so a merge to main can never reach users on its own.
             # Google refuses API publishing until the app's FIRST release was uploaded by
             # hand in the console; see docs/CI.md.
+            # Guarded like the keystore: an empty key makes the upload action die in 0s with
+            # a bare "Unknown error occurred.", which names nothing.
+            - name: Check Play service account
+              if: github.ref_name == 'main'
+              env:
+                  GOOGLE_PLAY_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT }}
+              run: |
+                  if [ -z "$GOOGLE_PLAY_SERVICE_ACCOUNT" ]; then
+                      echo "::error::GOOGLE_PLAY_SERVICE_ACCOUNT is empty — set it in the 'production' environment or at repository level (docs/CI.md 4.5)."
+                      exit 1
+                  fi
+                  printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT" | jq -e .client_email >/dev/null \
+                      || { echo "::error::GOOGLE_PLAY_SERVICE_ACCOUNT is not a service-account JSON key (no client_email)."; exit 1; }
+
             - name: Publish to Google Play
               if: github.ref_name == 'main'
               uses: r0adkll/upload-google-play@v1
