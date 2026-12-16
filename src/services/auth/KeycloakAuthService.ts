@@ -47,6 +47,9 @@ const FORM_HEADERS = {
 	'User-Agent': USER_AGENT,
 };
 
+/** How long `restore()` waits between attempts when Keycloak can't be reached at start-up. */
+const RESTORE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
+
 /** French wording for the OAuth error codes a merchant can actually hit. */
 const ERROR_MESSAGES: Record<string, string> = {
 	invalid_grant: 'Session expirée, reconnectez-vous.',
@@ -114,8 +117,22 @@ export class KeycloakAuthService implements AuthService {
 			return false;
 		}
 		this.refreshToken = stored;
-		// Only the refresh token is persisted; a rejected refresh means the session lapsed.
-		return (await this.refreshAccessToken()) !== null;
+		// Only the refresh token is persisted. A cold start often runs before the network is
+		// up, so an unreachable Keycloak is retried; only a rejection ends the session.
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return (await this.refreshAccessToken()) !== null;
+			} catch {
+				if (attempt >= RESTORE_RETRY_DELAYS_MS.length) {
+					// Still unreachable: show the login screen but keep the stored token, so the
+					// next launch can resume.
+					return false;
+				}
+				await new Promise((resolve) =>
+					setTimeout(resolve, RESTORE_RETRY_DELAYS_MS[attempt]),
+				);
+			}
+		}
 	}
 
 	async signIn(): Promise<boolean> {
@@ -194,7 +211,11 @@ export class KeycloakAuthService implements AuthService {
 		}
 	}
 
-	/** Null when there is no refresh token or Keycloak refused it — the session is then over. */
+	/**
+	 * Null when there is no refresh token or Keycloak refused it — the session is then over.
+	 * Throws when Keycloak could not be reached (offline, timeout, 5xx): the refresh token
+	 * may still be good, so it is kept for the next attempt.
+	 */
 	private async refreshAccessToken(): Promise<string | null> {
 		if (!this.refreshToken) {
 			return null;
@@ -206,8 +227,14 @@ export class KeycloakAuthService implements AuthService {
 			});
 			await this.adopt(tokens);
 			return tokens.access_token;
-		} catch {
-			// The refresh token is spent or revoked: drop it so we stop retrying.
+		} catch (error) {
+			// Keycloak answers a spent, revoked or expired refresh token with 400 invalid_grant
+			// (401 for a client problem). Anything else is transient: wiping the token then
+			// would sign the seller out over a network blip.
+			const status = error instanceof ApiError ? error.status : null;
+			if (status !== 400 && status !== 401) {
+				throw error;
+			}
 			this.refreshToken = null;
 			await tokenStorage.setRefreshToken(null);
 			return null;
