@@ -1,7 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { TrueSheet } from '@lodev09/react-native-true-sheet';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+	Image,
+	Pressable,
+	ScrollView,
+	type ScrollViewInstance,
+	StyleSheet,
+	Text,
+	View,
+} from 'react-native';
 import type { Product } from '@/src/domain/models';
 import {
 	basketLineKey,
@@ -26,6 +34,9 @@ interface Props {
  */
 export function ProductDetailSheet({ product, onClose }: Props) {
 	const sheet = useRef<TrueSheet>(null);
+	// Wired to the sheet so `auto` sizes to the content up to full height, then scrolls
+	// (a product with many variants would otherwise be cut off, unscrollable).
+	const content = useRef<ScrollViewInstance>(null);
 	const presented = useRef(false);
 	const { addProduct, decrement, remove, quantityOf } = useBasket();
 	// `insetAdjustment="never"`, so the content clears the system bar itself (see BasketSheet).
@@ -72,125 +83,147 @@ export function ProductDetailSheet({ product, onClose }: Props) {
 			grabber
 			backgroundColor="#ffffff"
 			insetAdjustment="never"
+			scrollableRef={content}
 			onDidDismiss={handleDidDismiss}
 		>
-			{shown ? (
-				<View style={[styles.container, { paddingBottom: bottomPad }]}>
-					<Pressable onPress={onClose} style={styles.closeBtn}>
-						<Ionicons name="close" size={22} color="#1A1A1A" />
-					</Pressable>
+			<ScrollView
+				ref={content}
+				contentContainerStyle={[
+					styles.container,
+					{ paddingBottom: bottomPad },
+				]}
+				contentInsetAdjustmentBehavior="never"
+				showsVerticalScrollIndicator={false}
+			>
+				{shown ? (
+					<>
+						<Pressable onPress={onClose} style={styles.closeBtn}>
+							<Ionicons name="close" size={22} color="#1A1A1A" />
+						</Pressable>
 
-					{shown.image ? (
-						<Image
-							source={{ uri: shown.image }}
-							style={styles.photo}
-							resizeMode="cover"
-						/>
-					) : (
-						<View
-							style={[
-								styles.photo,
-								styles.placeholder,
-								{ backgroundColor: shown.color ?? '#A91B3A' },
-							]}
-						>
-							<Text style={styles.placeholderText}>
-								{shown.name.charAt(0).toUpperCase()}
-							</Text>
-						</View>
-					)}
+						{shown.image ? (
+							<Image
+								source={{ uri: shown.image }}
+								style={styles.photo}
+								resizeMode="cover"
+							/>
+						) : (
+							<View
+								style={[
+									styles.photo,
+									styles.placeholder,
+									{
+										backgroundColor:
+											shown.color ?? '#A91B3A',
+									},
+								]}
+							>
+								<Text style={styles.placeholderText}>
+									{shown.name.charAt(0).toUpperCase()}
+								</Text>
+							</View>
+						)}
 
-					<Text style={styles.name}>{shown.name}</Text>
+						<Text style={styles.name}>{shown.name}</Text>
 
-					{variants?.length ? (
-						<View style={styles.rows}>
-							{variants.map((v, idx) => (
-								<Fragment key={v.id}>
-									{idx > 0 ? (
-										<View style={styles.divider} />
-									) : null}
-									<View style={styles.row}>
-										<View style={styles.variantInfo}>
-											<Text style={styles.variantName}>
-												{v.name}
-											</Text>
-											<Text style={styles.variantPrice}>
-												{formatEuros(v.price)}
-											</Text>
+						{variants?.length ? (
+							<View style={styles.rows}>
+								{variants.map((v, idx) => (
+									<Fragment key={v.id}>
+										{idx > 0 ? (
+											<View style={styles.divider} />
+										) : null}
+										<View style={styles.row}>
+											<View style={styles.variantInfo}>
+												<Text
+													style={styles.variantName}
+												>
+													{v.name}
+												</Text>
+												<Text
+													style={styles.variantPrice}
+												>
+													{formatEuros(v.price)}
+												</Text>
+											</View>
+											<QuantityControls
+												quantity={quantityOf(
+													shown.id,
+													v.id,
+												)}
+												onIncrement={() =>
+													addProduct(shown, v)
+												}
+												onDecrement={() =>
+													decrement(
+														basketLineKey(
+															shown.id,
+															v.id,
+														),
+													)
+												}
+												onRemove={() =>
+													remove(
+														basketLineKey(
+															shown.id,
+															v.id,
+														),
+													)
+												}
+											/>
 										</View>
-										<QuantityControls
-											quantity={quantityOf(
-												shown.id,
-												v.id,
-											)}
-											onIncrement={() =>
-												addProduct(shown, v)
-											}
-											onDecrement={() =>
-												decrement(
-													basketLineKey(
-														shown.id,
-														v.id,
-													),
-												)
-											}
-											onRemove={() =>
-												remove(
-													basketLineKey(
-														shown.id,
-														v.id,
-													),
-												)
-											}
-										/>
-									</View>
-								</Fragment>
-							))}
+									</Fragment>
+								))}
 
-							<View style={styles.divider} />
+								<View style={styles.divider} />
 
-							<View style={styles.row}>
-								<Text style={styles.rowLabel}>Total</Text>
-								<Text style={styles.rowTotal}>
-									{formatEuros(variantTotal)}
-								</Text>
+								<View style={styles.row}>
+									<Text style={styles.rowLabel}>Total</Text>
+									<Text style={styles.rowTotal}>
+										{formatEuros(variantTotal)}
+									</Text>
+								</View>
 							</View>
-						</View>
-					) : (
-						<View style={styles.rows}>
-							<View style={styles.row}>
-								<Text style={styles.rowLabel}>
-									Prix unitaire
-								</Text>
-								<Text style={styles.rowValue}>
-									{formatEuros(shown.price ?? 0)}
-								</Text>
+						) : (
+							<View style={styles.rows}>
+								<View style={styles.row}>
+									<Text style={styles.rowLabel}>
+										Prix unitaire
+									</Text>
+									<Text style={styles.rowValue}>
+										{formatEuros(shown.price ?? 0)}
+									</Text>
+								</View>
+
+								<View style={styles.divider} />
+
+								<View style={styles.row}>
+									<Text style={styles.rowLabel}>
+										Quantité
+									</Text>
+									<QuantityControls
+										quantity={quantity}
+										onIncrement={() => addProduct(shown)}
+										onDecrement={() => decrement(shown.id)}
+										onRemove={() => remove(shown.id)}
+									/>
+								</View>
+
+								<View style={styles.divider} />
+
+								<View style={styles.row}>
+									<Text style={styles.rowLabel}>Total</Text>
+									<Text style={styles.rowTotal}>
+										{formatEuros(
+											(shown.price ?? 0) * quantity,
+										)}
+									</Text>
+								</View>
 							</View>
-
-							<View style={styles.divider} />
-
-							<View style={styles.row}>
-								<Text style={styles.rowLabel}>Quantité</Text>
-								<QuantityControls
-									quantity={quantity}
-									onIncrement={() => addProduct(shown)}
-									onDecrement={() => decrement(shown.id)}
-									onRemove={() => remove(shown.id)}
-								/>
-							</View>
-
-							<View style={styles.divider} />
-
-							<View style={styles.row}>
-								<Text style={styles.rowLabel}>Total</Text>
-								<Text style={styles.rowTotal}>
-									{formatEuros((shown.price ?? 0) * quantity)}
-								</Text>
-							</View>
-						</View>
-					)}
-				</View>
-			) : null}
+						)}
+					</>
+				) : null}
+			</ScrollView>
 		</TrueSheet>
 	);
 }

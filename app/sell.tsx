@@ -217,14 +217,7 @@ export default function SellScreen() {
 				</>
 			)}
 
-			{/* Hidden while the receipt prompt is up — the two float at the same bottom-right
-			    corner, and the basket is empty at that point anyway. */}
-			{!showReceiptPrompt && (
-				<BasketFab
-					count={itemCount}
-					onPress={() => setBasketOpen(true)}
-				/>
-			)}
+			<BasketFab count={itemCount} onPress={() => setBasketOpen(true)} />
 			<BasketSheet
 				visible={basketOpen}
 				onClose={() => setBasketOpen(false)}
@@ -246,7 +239,8 @@ export default function SellScreen() {
 				visible={celebrating}
 				onHidden={handleHidden}
 			/>
-			{/* Post-payment: once the flourish has faded, offer a receipt for the sale. */}
+			{/* Post-payment: once the flourish has faded, offer a receipt for the sale. It floats
+			    above the basket button, so the next sale can start while it's up. */}
 			{showReceiptPrompt && receiptTxId && (
 				<ReceiptPrompt
 					onAccept={acceptReceipt}

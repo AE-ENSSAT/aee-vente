@@ -9,11 +9,14 @@ import Animated, {
 	useSharedValue,
 	withTiming,
 } from 'react-native-reanimated';
-import { APP_MARGIN, BOTTOM_GAP, FONT } from '../theme';
+import { APP_MARGIN, FAB_GAP, FAB_SIZE, FONT } from '../theme';
 import { useBottomSpace } from '../useBottomSpace';
 
 /** How long the prompt stays up before it auto-dismisses (the bar depletes over this). */
 const DURATION_MS = 3000;
+
+/** Space between the prompt and the basket button below it. */
+const PROMPT_GAP = 12;
 
 interface Props {
 	/** "Oui" — open the receipt (transaction detail). */
@@ -23,7 +26,7 @@ interface Props {
 }
 
 /**
- * A floating bottom card shown once the payment-success flourish has faded, asking whether
+ * A floating card, above the basket button, shown once the payment-success flourish has faded, asking whether
  * the customer wants a receipt. A red progress bar fills left-to-right over {@link
  * DURATION_MS}; when it completes (or on "Non") the prompt auto-dismisses, while "Oui" opens
  * the transaction detail.
@@ -31,7 +34,8 @@ interface Props {
 export function ReceiptPrompt({ onAccept, onDismiss }: Props) {
 	// 0 → 1 over the countdown; drives the red bar's width on the UI thread (it fills up).
 	const progress = useSharedValue(0);
-	const bottom = useBottomSpace(BOTTOM_GAP);
+	// Stacked just above the basket button, which stays visible and tappable meanwhile.
+	const bottom = useBottomSpace(FAB_GAP) + FAB_SIZE + PROMPT_GAP;
 
 	useEffect(() => {
 		progress.value = withTiming(1, {
