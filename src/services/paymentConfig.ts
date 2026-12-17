@@ -26,7 +26,14 @@ export const sumupApiKeyOf = (
 let cached: {
 	tenantId: string | null;
 	request: Promise<PaymentMethodConfigDto[]>;
+	/** Set once the request resolves, so a sheet opening later can render without waiting. */
+	value?: PaymentMethodConfigDto[];
 } | null = null;
+
+const enabledOf = (config: PaymentMethodConfigDto[]): CheckoutMethod[] =>
+	config
+		.filter((rail) => rail.enabled)
+		.map((rail) => checkoutMethodOf(rail.paymentMean));
 
 /**
  * Which rails this tenant takes and the SumUp key its devices log in with. Configured per
@@ -45,7 +52,12 @@ export const paymentConfigService = {
 		}
 		const request = api
 			.list()
-			.then(({ data }) => data)
+			.then(({ data }) => {
+				if (cached?.request === request) {
+					cached.value = data;
+				}
+				return data;
+			})
 			.catch((error) => {
 				if (cached?.request === request) {
 					cached = null; // let the next caller retry
@@ -58,9 +70,13 @@ export const paymentConfigService = {
 
 	/** Just the methods that may be used at the POS right now. */
 	async enabledMethods(): Promise<CheckoutMethod[]> {
-		const config = await paymentConfigService.list();
-		return config
-			.filter((rail) => rail.enabled)
-			.map((rail) => checkoutMethodOf(rail.paymentMean));
+		return enabledOf(await paymentConfigService.list());
+	},
+
+	/** {@link enabledMethods} if already fetched for the current tenant, else null. Synchronous. */
+	peekEnabledMethods(): CheckoutMethod[] | null {
+		return cached?.value && cached.tenantId === apiSession.getTenantId()
+			? enabledOf(cached.value)
+			: null;
 	},
 };

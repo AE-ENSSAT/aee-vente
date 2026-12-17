@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
 	ActivityIndicator,
 	Alert,
@@ -16,20 +17,36 @@ import {
 	SafeAreaProvider,
 	SafeAreaView,
 } from 'react-native-safe-area-context';
+import { ApiError } from '@/src/api/errors';
 import {
 	type Transaction,
 	transactionStore,
 } from '@/src/data/transactionStore';
+import { useAuth } from '@/src/presentation/auth/AuthContext';
+import { CloseButton } from '@/src/presentation/components/IconButton';
 import { PaymentMethodIcon } from '@/src/presentation/components/PaymentMethodIcon';
-import { ReceiptQrModal } from '@/src/presentation/components/ReceiptQrModal';
+import { PrimaryButton } from '@/src/presentation/components/PrimaryButton';
+import { RetryState } from '@/src/presentation/components/RetryState';
+import { ScreenHeader } from '@/src/presentation/components/ScreenHeader';
+import { Toast, type ToastTone } from '@/src/presentation/components/Toast';
+import {
+	hapticError,
+	hapticLongPress,
+	hapticSuccess,
+} from '@/src/presentation/haptics';
+import {
+	isRefundable,
+	mergeSale,
+	productNamesFromGrids,
+	refundSale,
+	useSale,
+	withNames,
+} from '@/src/presentation/history/useSalesHistory';
 import { formatEuros } from '@/src/presentation/money';
 import { paymentMethodLabel } from '@/src/presentation/paymentMethod';
-import {
-	buildReceiptText,
-	sendReceiptByEmail,
-	sendReceiptBySms,
-} from '@/src/presentation/receipt';
-import { FONT, SCREEN_TITLE } from '@/src/presentation/theme';
+import { useLoadedSellGrids } from '@/src/presentation/sell/useSellGrids';
+import { COLORS, FONT, MIN_TOUCH, SPACE, TYPE } from '@/src/presentation/theme';
+import { orderService } from '@/src/services/orders';
 
 /** "04/07/2026 · 14:32" */
 function formatDateLong(timestamp: number): string {
@@ -38,34 +55,324 @@ function formatDateLong(timestamp: number): string {
 	return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} · ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** Detail of a single sale, read from {@link transactionStore} by id. */
+interface ToastState {
+	message: string;
+	tone: ToastTone;
+	autoDismissMs?: number;
+}
+
+/** Roles allowed to cancel a sale, while the tenant's profile has not loaded yet. */
+const CANCELLING_ROLES = ['admin', 'manager'];
+
+/** Detail of one sale: the device's record first, then the server's view over it. */
 export default function TransactionDetailScreen() {
 	const router = useRouter();
-	// `origin: 'receipt'` when reached straight after a sale: the header then closes (X)
-	// instead of offering a back chevron.
+	// `origin: 'receipt'` when opened from the payment flourish, as a modal: the header then
+	// has close on the right instead of back on the left.
 	const { id, origin } = useLocalSearchParams<{
 		id: string;
 		origin?: string;
 	}>();
 	const isReceipt = origin === 'receipt';
-	// undefined = loading, null = not found, else the sale.
-	const [transaction, setTransaction] = useState<
-		Transaction | null | undefined
-	>(undefined);
-	// The receipt payload shown in the QR modal, or null when it is closed.
-	const [qrValue, setQrValue] = useState<string | null>(null);
+	const { tenant, profile, canCancelSale } = useAuth();
+	const grids = useLoadedSellGrids();
+	const names = useMemo(() => productNamesFromGrids(grids), [grids]);
+	const { sale: rawSale, loading, error, reload } = useSale(id, names);
+	const sale = useMemo(
+		() => (rawSale ? withNames(rawSale, names) : null),
+		[rawSale, names],
+	);
+	const [toast, setToast] = useState<ToastState | null>(null);
+	const [verifying, setVerifying] = useState(false);
+	const [cancelling, setCancelling] = useState(false);
 
-	useEffect(() => {
-		let active = true;
-		transactionStore.get(id).then((tx) => {
-			if (active) {
-				setTransaction(tx);
+	const canCancel = profile
+		? canCancelSale
+		: (tenant?.roles.some((role) => CANCELLING_ROLES.includes(role)) ??
+			false);
+
+	const showToast = useCallback(
+		(message: string, tone: ToastTone = 'error', autoDismissMs?: number) =>
+			setToast({ message, tone, autoDismissMs }),
+		[],
+	);
+	const dismissToast = useCallback(() => setToast(null), []);
+
+	const copy = useCallback(
+		async (value: string) => {
+			await Clipboard.setStringAsync(value);
+			hapticLongPress();
+			showToast('Copié', 'success', 1500);
+		},
+		[showToast],
+	);
+
+	// Asks the server to settle against SumUp first, then reads the sale back.
+	const verify = useCallback(async () => {
+		if (!sale) {
+			return;
+		}
+		setVerifying(true);
+		try {
+			await orderService.reconcile().catch(() => undefined);
+			const remote = await orderService.getSale(sale.id);
+			const merged = mergeSale(remote, sale, sale.tenantId, names);
+			if (merged.status !== sale.status) {
+				await transactionStore
+					.update(sale.id, { status: merged.status })
+					.catch(() => false);
 			}
-		});
-		return () => {
-			active = false;
-		};
-	}, [id]);
+			reload();
+			if (
+				merged.status === 'unconfirmed' ||
+				merged.status === 'pending'
+			) {
+				showToast(
+					'Toujours en attente : SumUp n’a pas encore réglé cette vente.',
+					'info',
+				);
+			} else {
+				hapticSuccess();
+				showToast('Vente synchronisée', 'success', 2000);
+			}
+		} catch (e) {
+			showToast(
+				e instanceof ApiError
+					? e.message
+					: 'La vente n’a pas pu être vérifiée.',
+			);
+		} finally {
+			setVerifying(false);
+		}
+	}, [sale, names, reload, showToast]);
+
+	const cancelSale = useCallback(() => {
+		if (!sale) {
+			return;
+		}
+		const amount = formatEuros(sale.amountCents);
+		Alert.alert(
+			'Annuler la vente ?',
+			`La vente de ${amount} en espèces sera annulée. Rendez ${amount} au client.`,
+			[
+				{ text: 'Retour', style: 'cancel' },
+				{
+					text: 'Annuler la vente',
+					style: 'destructive',
+					onPress: async () => {
+						setCancelling(true);
+						try {
+							await refundSale(sale);
+							hapticSuccess();
+							showToast('Vente annulée', 'success', 2000);
+							reload();
+						} catch (e) {
+							hapticError();
+							if (e instanceof ApiError && e.isForbidden) {
+								showToast(
+									'Vous n’avez pas le droit d’annuler une vente dans cette association.',
+								);
+							} else {
+								showToast(
+									e instanceof ApiError
+										? e.message
+										: 'La vente n’a pas pu être annulée.',
+								);
+							}
+						} finally {
+							setCancelling(false);
+						}
+					},
+				},
+			],
+		);
+	}, [sale, reload, showToast]);
+
+	let body: ReactNode;
+	if (!sale && loading) {
+		body = (
+			<View style={styles.center}>
+				<ActivityIndicator color={COLORS.brand} />
+			</View>
+		);
+	} else if (!sale && error) {
+		body = (
+			<RetryState
+				title="Vente indisponible"
+				message={error}
+				onRetry={reload}
+				retrying={loading}
+				pullToRetry
+			/>
+		);
+	} else if (!sale) {
+		body = (
+			<View style={styles.center}>
+				<Text style={styles.empty}>Vente introuvable.</Text>
+			</View>
+		);
+	} else {
+		const linesCents = sale.lines.reduce(
+			(sum, line) => sum + line.unitCents * line.quantity,
+			0,
+		);
+		const adjustmentCents = sale.amountCents - linesCents;
+		const struck = sale.status === 'declined' || sale.status === 'refunded';
+		body = (
+			<ScrollView
+				style={styles.scroll}
+				contentContainerStyle={styles.content}
+				showsVerticalScrollIndicator={false}
+			>
+				<View style={styles.amountBlock}>
+					<Text
+						style={[styles.amount, struck && styles.amountStruck]}
+						adjustsFontSizeToFit
+						numberOfLines={1}
+					>
+						{formatEuros(sale.amountCents)}
+					</Text>
+					<StatusBadge status={sale.status} />
+					{sale.status === 'unconfirmed' ||
+					sale.status === 'pending' ? (
+						<View style={styles.pendingBox}>
+							<Text style={styles.pendingText}>
+								{sale.status === 'unconfirmed'
+									? 'Le client a payé, mais le serveur n’a pas encore enregistré la confirmation.'
+									: 'Aucun paiement n’a été confirmé pour cette vente.'}
+							</Text>
+							<PrimaryButton
+								label="Vérifier"
+								loadingLabel="Vérification…"
+								onPress={verify}
+								loading={verifying}
+								variant="secondary"
+								icon={
+									<Ionicons
+										name="sync"
+										size={20}
+										color={COLORS.onBrand}
+									/>
+								}
+							/>
+						</View>
+					) : null}
+				</View>
+
+				{sale.lines.length > 0 && (
+					<View>
+						<Text
+							style={styles.sectionLabel}
+							accessibilityRole="header"
+						>
+							Articles
+						</Text>
+						<View style={styles.card}>
+							{sale.lines.map((line, i) => (
+								<View
+									key={`${line.productId ?? line.productName}-${line.variantName ?? ''}-${line.unitCents}`}
+									style={[
+										styles.lineRow,
+										i > 0 && styles.lineDivider,
+									]}
+								>
+									<Text style={styles.lineQty}>
+										{line.quantity}×
+									</Text>
+									<View style={styles.lineBody}>
+										<Text style={styles.lineName}>
+											{line.variantName
+												? `${line.productName} (${line.variantName})`
+												: line.productName}
+										</Text>
+										<Text style={styles.lineUnit}>
+											{formatEuros(line.unitCents)} /
+											unité
+										</Text>
+									</View>
+									<Text style={styles.lineTotal}>
+										{formatEuros(
+											line.unitCents * line.quantity,
+										)}
+									</Text>
+								</View>
+							))}
+							{adjustmentCents !== 0 ? (
+								<View
+									style={[styles.lineRow, styles.lineDivider]}
+								>
+									<Text
+										style={[styles.lineName, styles.flex]}
+									>
+										Ajustement
+									</Text>
+									<Text style={styles.lineTotal}>
+										{formatEuros(adjustmentCents)}
+									</Text>
+								</View>
+							) : null}
+							<View style={[styles.lineRow, styles.totalRow]}>
+								<Text style={[styles.totalLabel, styles.flex]}>
+									Total
+								</Text>
+								<Text style={styles.totalValue}>
+									{formatEuros(sale.amountCents)}
+								</Text>
+							</View>
+						</View>
+					</View>
+				)}
+
+				<View style={styles.card}>
+					<DetailRow label="Méthode">
+						<View style={styles.method}>
+							<PaymentMethodIcon
+								method={sale.method}
+								size={18}
+								color={COLORS.brandSecondary}
+							/>
+							<Text style={styles.value}>
+								{paymentMethodLabel(sale.method)}
+							</Text>
+						</View>
+					</DetailRow>
+					<View style={styles.divider} />
+					<DetailRow label="Date">
+						<Text style={styles.value}>
+							{formatDateLong(sale.timestamp)}
+						</Text>
+					</DetailRow>
+					<View style={styles.divider} />
+					<ReferenceRow
+						label="Réf. vente"
+						value={sale.id}
+						onCopy={copy}
+					/>
+					{sale.sumupTransactionId ? (
+						<>
+							<View style={styles.divider} />
+							<ReferenceRow
+								label="Réf. SumUp"
+								value={sale.sumupTransactionId}
+								onCopy={copy}
+							/>
+						</>
+					) : null}
+				</View>
+
+				{isRefundable(sale) && canCancel ? (
+					<PrimaryButton
+						label="Annuler la vente"
+						loadingLabel="Annulation…"
+						onPress={cancelSale}
+						loading={cancelling}
+						variant="ghost"
+						accessibilityHint="Annule cette vente en espèces sur le serveur"
+					/>
+				) : null}
+			</ScrollView>
+		);
+	}
 
 	return (
 		// Own SafeAreaProvider: presented as a full-screen native modal, this container does
@@ -76,257 +383,77 @@ export default function TransactionDetailScreen() {
 			style={styles.provider}
 		>
 			<SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-				<View style={styles.header}>
-					<Pressable
-						onPress={() => router.back()}
-						style={styles.backBtn}
-						accessibilityRole="button"
-						accessibilityLabel={isReceipt ? 'Fermer' : 'Retour'}
-						hitSlop={8}
-					>
-						<Ionicons
-							name={isReceipt ? 'close' : 'chevron-back'}
-							size={26}
-							color="#1A1A1A"
-						/>
-					</Pressable>
-					<Text style={styles.title}>
-						{isReceipt ? 'Reçu' : 'Détail'}
-					</Text>
-					<View style={styles.backBtn} />
-				</View>
-
-				{transaction === undefined ? (
-					<View style={styles.center}>
-						<ActivityIndicator color="#A91B3A" />
-					</View>
-				) : transaction === null ? (
-					<View style={styles.center}>
-						<Text style={styles.empty}>
-							Transaction introuvable.
-						</Text>
-					</View>
-				) : (
-					<ScrollView
-						style={styles.scroll}
-						contentContainerStyle={styles.content}
-						showsVerticalScrollIndicator={false}
-					>
-						{/* Amount + accepted badge */}
-						<View style={styles.amountBlock}>
-							<Text style={styles.amount}>
-								{formatEuros(transaction.amountCents)}
-							</Text>
-							{transaction.status === 'declined' ? (
-								<View style={[styles.badge, styles.declined]}>
-									<Ionicons
-										name="close-circle"
-										size={18}
-										color="#CC324C"
-									/>
-									<Text style={styles.declinedText}>
-										Paiement refusé
-									</Text>
-								</View>
-							) : (
-								<View style={[styles.badge, styles.accepted]}>
-									<Ionicons
-										name="checkmark-circle"
-										size={18}
-										color="#16875A"
-									/>
-									<Text style={styles.acceptedText}>
-										Paiement accepté
-									</Text>
-								</View>
-							)}
-						</View>
-
-						{/* Items */}
-						{transaction.lines.length > 0 && (
-							<View>
-								<Text style={styles.sectionLabel}>
-									Articles
-								</Text>
-								<View style={styles.card}>
-									{transaction.lines.map((line, i) => (
-										<View
-											key={`${line.productName}-${line.variantName ?? ''}`}
-											style={[
-												styles.lineRow,
-												i > 0 && styles.lineDivider,
-											]}
-										>
-											<Text style={styles.lineQty}>
-												{line.quantity}×
-											</Text>
-											<View style={styles.lineBody}>
-												<Text style={styles.lineName}>
-													{line.variantName
-														? `${line.productName} – ${line.variantName}`
-														: line.productName}
-												</Text>
-												<Text style={styles.lineUnit}>
-													{formatEuros(
-														line.unitCents,
-													)}{' '}
-													/ unité
-												</Text>
-											</View>
-											<Text style={styles.lineTotal}>
-												{formatEuros(
-													line.unitCents *
-														line.quantity,
-												)}
-											</Text>
-										</View>
-									))}
-								</View>
-							</View>
-						)}
-
-						{/* Details card */}
-						<View style={styles.card}>
-							<DetailRow label="Méthode">
-								<View style={styles.method}>
-									<PaymentMethodIcon
-										method={transaction.method}
-										size={18}
-										color="#96275E"
-									/>
-									<Text style={styles.value}>
-										{paymentMethodLabel(transaction.method)}
-									</Text>
-								</View>
-							</DetailRow>
-							<View style={styles.divider} />
-							<DetailRow label="Date">
-								<Text style={styles.value}>
-									{formatDateLong(transaction.timestamp)}
-								</Text>
-							</DetailRow>
-							<View style={styles.divider} />
-							<DetailRow label="Référence">
-								<Text
-									style={styles.reference}
-									numberOfLines={1}
-									ellipsizeMode="middle"
-								>
-									{transaction.id}
-								</Text>
-							</DetailRow>
-						</View>
-
-						{/* Send the receipt: e-mail / SMS open the native composer prefilled;
-					    QR shows a scannable code encoding the receipt. */}
-						<ReceiptActions
-							transaction={transaction}
-							onShowQr={() =>
-								setQrValue(buildReceiptText(transaction))
-							}
-						/>
-					</ScrollView>
-				)}
-
-				<ReceiptQrModal
-					value={qrValue}
-					onClose={() => setQrValue(null)}
+				<ScreenHeader
+					title="Détail"
+					// Opened as a modal after a sale: close on the right, like every modal.
+					left={isReceipt ? null : undefined}
+					right={
+						isReceipt ? (
+							<CloseButton onPress={() => router.back()} />
+						) : undefined
+					}
+				/>
+				{body}
+				<Toast
+					message={toast?.message ?? null}
+					tone={toast?.tone}
+					autoDismissMs={toast?.autoDismissMs}
+					onDismiss={dismissToast}
+					style={styles.toast}
 				/>
 			</SafeAreaView>
 		</SafeAreaProvider>
 	);
 }
 
-/** The e-mail / SMS / QR receipt-send buttons. */
-function ReceiptActions({
-	transaction,
-	onShowQr,
-}: {
-	transaction: Transaction;
-	onShowQr: () => void;
-}) {
-	const shareByEmail = async () => {
-		try {
-			await sendReceiptByEmail(transaction);
-		} catch {
-			Alert.alert('Reçu', "Impossible d'ouvrir l'application e-mail.");
-		}
-	};
-	const shareBySms = async () => {
-		try {
-			await sendReceiptBySms(transaction);
-		} catch {
-			Alert.alert(
-				'Reçu',
-				"Impossible d'ouvrir l'application de messages.",
-			);
-		}
-	};
+const BADGES: Record<
+	Transaction['status'],
+	{
+		label: string;
+		icon: ComponentProps<typeof Ionicons>['name'];
+		fg: string;
+		bg: string;
+	}
+> = {
+	approved: {
+		label: 'Paiement accepté',
+		icon: 'checkmark-circle',
+		fg: COLORS.successInk,
+		bg: COLORS.successSoft,
+	},
+	declined: {
+		label: 'Paiement refusé',
+		icon: 'close-circle',
+		fg: COLORS.danger,
+		bg: COLORS.dangerSoft,
+	},
+	unconfirmed: {
+		label: 'Payé, en attente de synchronisation',
+		icon: 'time',
+		fg: COLORS.warningInk,
+		bg: COLORS.warningSoft,
+	},
+	pending: {
+		label: 'En attente de paiement',
+		icon: 'hourglass',
+		fg: COLORS.warningInk,
+		bg: COLORS.warningSoft,
+	},
+	refunded: {
+		label: 'Vente annulée',
+		icon: 'return-down-back',
+		fg: COLORS.inkMuted,
+		bg: COLORS.divider,
+	},
+};
 
+function StatusBadge({ status }: { status: Transaction['status'] }) {
+	const { label, icon, fg, bg } = BADGES[status];
 	return (
-		<View>
-			<Text style={styles.sectionLabel}>Envoyer le reçu</Text>
-			<View style={styles.receiptRow}>
-				<ReceiptButton
-					icon={
-						<Ionicons
-							name="mail-outline"
-							size={24}
-							color="#A91B3A"
-						/>
-					}
-					label="E-mail"
-					onPress={shareByEmail}
-				/>
-				<ReceiptButton
-					icon={
-						<Ionicons
-							name="chatbubble-outline"
-							size={24}
-							color="#A91B3A"
-						/>
-					}
-					label="SMS"
-					onPress={shareBySms}
-				/>
-				<ReceiptButton
-					icon={
-						<Ionicons
-							name="qr-code-outline"
-							size={24}
-							color="#A91B3A"
-						/>
-					}
-					label="QR code"
-					onPress={onShowQr}
-				/>
-			</View>
+		<View style={[styles.badge, { backgroundColor: bg }]}>
+			<Ionicons name={icon} size={18} color={fg} />
+			<Text style={[styles.badgeText, { color: fg }]}>{label}</Text>
 		</View>
-	);
-}
-
-function ReceiptButton({
-	icon,
-	label,
-	onPress,
-}: {
-	icon: ReactNode;
-	label: string;
-	onPress: () => void;
-}) {
-	return (
-		<Pressable
-			onPress={onPress}
-			style={({ pressed }) => [
-				styles.receiptBtn,
-				pressed && styles.receiptBtnPressed,
-			]}
-			accessibilityRole="button"
-			accessibilityLabel={label}
-		>
-			{icon}
-			<Text style={styles.receiptBtnLabel}>{label}</Text>
-		</Pressable>
 	);
 }
 
@@ -335,7 +462,7 @@ function DetailRow({
 	children,
 }: {
 	label: string;
-	children: React.ReactNode;
+	children: ReactNode;
 }) {
 	return (
 		<View style={styles.detailRow}>
@@ -345,81 +472,97 @@ function DetailRow({
 	);
 }
 
+/** Selectable for a partial copy; a long press copies the whole id, for SumUp support. */
+function ReferenceRow({
+	label,
+	value,
+	onCopy,
+}: {
+	label: string;
+	value: string;
+	onCopy: (value: string) => void;
+}) {
+	return (
+		<Pressable
+			onLongPress={() => onCopy(value)}
+			accessibilityRole="button"
+			accessibilityLabel={`${label} : ${value}`}
+			accessibilityHint="Appui long pour copier"
+			accessibilityActions={[{ name: 'longpress', label: 'Copier' }]}
+			onAccessibilityAction={() => onCopy(value)}
+			style={styles.detailRow}
+		>
+			<Text style={styles.label}>{label}</Text>
+			<View style={styles.detailValue}>
+				<Text style={styles.reference} numberOfLines={2} selectable>
+					{value}
+				</Text>
+			</View>
+		</Pressable>
+	);
+}
+
 const styles = StyleSheet.create({
 	provider: { flex: 1 },
-	safe: { flex: 1, backgroundColor: '#FAF7F2' },
-	header: {
-		flexDirection: 'row',
-		alignItems: 'center',
-		justifyContent: 'space-between',
-		paddingHorizontal: 12,
-		paddingVertical: 8,
-	},
-	backBtn: {
-		width: 40,
-		height: 40,
-		alignItems: 'center',
-		justifyContent: 'center',
-	},
-	title: SCREEN_TITLE,
+	safe: { flex: 1, backgroundColor: COLORS.canvas },
+	flex: { flex: 1 },
 	center: {
 		flex: 1,
 		alignItems: 'center',
 		justifyContent: 'center',
 		paddingTop: 80,
 	},
-	empty: { color: '#4A4A4A', fontSize: 15, fontFamily: FONT.regular },
+	empty: { ...TYPE.body, color: COLORS.inkMuted },
+	toast: {
+		position: 'absolute',
+		left: SPACE.xl,
+		right: SPACE.xl,
+		bottom: 40,
+	},
 	scroll: { flex: 1 },
-	content: { padding: 20, gap: 24 },
-	amountBlock: { alignItems: 'center', gap: 10, paddingVertical: 16 },
-	amount: { fontSize: 44, fontFamily: FONT.black, color: '#1A1A1A' },
+	content: { padding: SPACE.xl, gap: 24 },
+	amountBlock: { alignItems: 'center', gap: 10, paddingVertical: SPACE.lg },
+	amount: { fontSize: 44, fontFamily: FONT.black, color: COLORS.ink },
+	amountStruck: {
+		color: COLORS.inkSubtle,
+		textDecorationLine: 'line-through',
+	},
 	badge: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		gap: 6,
 		borderRadius: 999,
-		paddingHorizontal: 12,
+		paddingHorizontal: SPACE.md,
 		paddingVertical: 5,
 	},
-	accepted: { backgroundColor: '#E4F4EC' },
-	acceptedText: { fontSize: 14, fontFamily: FONT.bold, color: '#16875A' },
-	declined: { backgroundColor: '#FBE4E8' },
-	declinedText: { fontSize: 14, fontFamily: FONT.bold, color: '#CC324C' },
+	badgeText: { fontSize: 14, fontFamily: FONT.bold, flexShrink: 1 },
+	pendingBox: { alignSelf: 'stretch', gap: SPACE.md, marginTop: SPACE.sm },
+	pendingText: { ...TYPE.secondary, textAlign: 'center' },
 	card: {
-		backgroundColor: '#ffffff',
+		backgroundColor: COLORS.surface,
 		borderWidth: 1,
-		borderColor: '#E5E1DA',
+		borderColor: COLORS.border,
 		borderRadius: 16,
-		paddingHorizontal: 16,
+		paddingHorizontal: SPACE.lg,
 	},
 	detailRow: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		justifyContent: 'space-between',
-		gap: 16,
-		paddingVertical: 16,
+		gap: SPACE.lg,
+		minHeight: MIN_TOUCH,
+		paddingVertical: SPACE.lg,
 	},
-	label: { fontSize: 15, fontFamily: FONT.regular, color: '#767676' },
+	label: { ...TYPE.body, color: COLORS.inkSubtle },
 	detailValue: { flex: 1, alignItems: 'flex-end' },
-	method: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-	value: {
-		fontSize: 15,
-		fontFamily: FONT.bold,
-		color: '#1A1A1A',
-		textAlign: 'right',
-	},
-	reference: {
-		flex: 1,
-		fontSize: 14,
-		fontFamily: FONT.regular,
-		color: '#1A1A1A',
-		textAlign: 'right',
-	},
-	divider: { height: 1, backgroundColor: '#EFEBE4' },
+	method: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
+	value: { ...TYPE.bodyBold, textAlign: 'right' },
+	reference: { ...TYPE.secondary, color: COLORS.ink, textAlign: 'right' },
+	divider: { height: 1, backgroundColor: COLORS.divider },
 	sectionLabel: {
 		fontSize: 13,
 		fontFamily: FONT.bold,
-		color: '#96275E',
+		color: COLORS.brandSecondary,
 		textTransform: 'uppercase',
 		letterSpacing: 0.8,
 		marginBottom: 10,
@@ -427,32 +570,16 @@ const styles = StyleSheet.create({
 	lineRow: {
 		flexDirection: 'row',
 		alignItems: 'center',
-		gap: 12,
+		gap: SPACE.md,
 		paddingVertical: 14,
 	},
-	lineDivider: { borderTopWidth: 1, borderTopColor: '#EFEBE4' },
-	lineQty: {
-		minWidth: 34,
-		fontSize: 15,
-		fontFamily: FONT.bold,
-		color: '#1A1A1A',
-	},
+	lineDivider: { borderTopWidth: 1, borderTopColor: COLORS.divider },
+	lineQty: { ...TYPE.bodyBold, minWidth: 34 },
 	lineBody: { flex: 1, gap: 2 },
-	lineName: { fontSize: 15, fontFamily: FONT.bold, color: '#1A1A1A' },
-	lineUnit: { fontSize: 13, fontFamily: FONT.regular, color: '#767676' },
-	lineTotal: { fontSize: 15, fontFamily: FONT.bold, color: '#1A1A1A' },
-	receiptRow: { flexDirection: 'row', gap: 10 },
-	receiptBtn: {
-		flex: 1,
-		alignItems: 'center',
-		justifyContent: 'center',
-		gap: 8,
-		backgroundColor: '#ffffff',
-		borderWidth: 1,
-		borderColor: '#E5E1DA',
-		borderRadius: 14,
-		paddingVertical: 16,
-	},
-	receiptBtnPressed: { opacity: 0.6 },
-	receiptBtnLabel: { fontSize: 13, fontFamily: FONT.bold, color: '#1A1A1A' },
+	lineName: TYPE.bodyBold,
+	lineUnit: TYPE.caption,
+	lineTotal: TYPE.bodyBold,
+	totalRow: { borderTopWidth: 1, borderTopColor: COLORS.border },
+	totalLabel: TYPE.label,
+	totalValue: TYPE.label,
 });

@@ -27,7 +27,7 @@ module.exports = () => ({
 		orientation: 'portrait',
 		icon: ICON,
 		scheme: SCHEME,
-		userInterfaceStyle: 'automatic',
+		userInterfaceStyle: 'light',
 		newArchEnabled: true,
 		ios: {
 			supportsTablet: false,

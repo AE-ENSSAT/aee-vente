@@ -6,10 +6,12 @@ import {
 	StyleSheet,
 	Text,
 } from 'react-native';
-import { APP_MARGIN, FONT } from '../theme';
+import { APP_MARGIN, COLORS, FONT, MAX_FONT_SCALE, SPACE } from '../theme';
 
 /** Gap between pills, reused as the bar's bottom padding (separation from the grid). */
-const PILL_GAP = 8;
+const PILL_GAP = SPACE.sm;
+/** Pills are 40pt tall; this lifts the target to 44 without touching the layout. */
+const PILL_SLOP = { top: 2, bottom: 2 };
 
 interface Tab {
 	id: string;
@@ -51,6 +53,7 @@ export function GridTabs({ tabs, selectedId, onSelect }: Props) {
 				viewport.current = e.nativeEvent.layout.width;
 			}}
 			style={styles.bar}
+			accessibilityRole="tablist"
 			contentContainerStyle={styles.content}
 		>
 			{tabs.map((tab) => {
@@ -63,10 +66,15 @@ export function GridTabs({ tabs, selectedId, onSelect }: Props) {
 							centers.current[tab.id] = x + width / 2;
 						}}
 						onPress={() => onSelect(tab.id)}
+						accessibilityRole="tab"
+						hitSlop={PILL_SLOP}
+						accessibilityLabel={tab.name}
+						accessibilityState={{ selected: active }}
 						style={[styles.tab, active && styles.tabActive]}
 					>
 						<Text
 							numberOfLines={1}
+							maxFontSizeMultiplier={MAX_FONT_SCALE}
 							style={[styles.label, active && styles.labelActive]}
 						>
 							{tab.name}
@@ -88,17 +96,17 @@ const styles = StyleSheet.create({
 		gap: PILL_GAP,
 	},
 	tab: {
-		paddingHorizontal: 16,
+		paddingHorizontal: SPACE.lg,
 		paddingVertical: 10,
 		borderRadius: 999,
-		backgroundColor: '#E5E1DA',
+		backgroundColor: COLORS.border,
 	},
-	tabActive: { backgroundColor: '#A91B3A' },
+	tabActive: { backgroundColor: COLORS.brand },
 	label: {
 		fontSize: 14,
 		lineHeight: 20,
 		fontFamily: FONT.regular,
-		color: '#1A1A1A',
+		color: COLORS.ink,
 	},
-	labelActive: { color: '#ffffff' },
+	labelActive: { color: COLORS.onBrand },
 });

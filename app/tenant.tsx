@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useCanGoBack, useNavigation, useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
 	ActivityIndicator,
+	Alert,
 	Pressable,
 	ScrollView,
 	StyleSheet,
@@ -12,8 +13,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { MyTenantDto } from '@/src/api';
+import { ApiError } from '@/src/api/errors';
 import { useAuth } from '@/src/presentation/auth/AuthContext';
-import { FONT } from '@/src/presentation/theme';
+import { useBasket } from '@/src/presentation/basket/BasketContext';
+import { ScreenHeader } from '@/src/presentation/components/ScreenHeader';
+import { COLORS, FONT, MIN_TOUCH, TYPE } from '@/src/presentation/theme';
 
 /** Roles as the API names them, in the wording a seller would recognise. */
 const ROLE_LABELS: Record<string, string> = {
@@ -26,6 +30,25 @@ const ROLE_LABELS: Record<string, string> = {
 const rolesLabel = (roles: MyTenantDto['roles']): string =>
 	roles.map((role) => ROLE_LABELS[role] ?? role).join(' · ');
 
+const NO_SELL_RIGHTS =
+	"Vous n'avez pas les droits de vente dans cette association.";
+
+const messageOf = (e: unknown): string =>
+	e instanceof Error ? e.message : String(e);
+
+/** The server's join errors are English validation text; these are the ones a seller hits. */
+function joinErrorMessage(e: unknown): string {
+	if (e instanceof ApiError && !e.isUnreachable) {
+		if (e.status === 400 || e.status === 404) {
+			return "Code d'invitation invalide ou expiré.";
+		}
+		if (e.status === 409) {
+			return 'Vous êtes déjà membre de cette association.';
+		}
+	}
+	return messageOf(e);
+}
+
 /**
  * Association picker, shown after **every** sign-in: every API call is scoped to one tenant,
  * and the POS is handed between sellers, so which association a shift's takings land in is
@@ -35,45 +58,135 @@ const rolesLabel = (roles: MyTenantDto['roles']): string =>
  */
 export default function TenantScreen() {
 	const router = useRouter();
-	const { tenants, tenant, selectTenant, joinTenant } = useAuth();
+	const navigation = useNavigation();
+	const {
+		tenants,
+		tenant,
+		user,
+		profile,
+		canSellIn,
+		selectTenant,
+		joinTenant,
+		signOut,
+	} = useAuth();
+	const { itemCount } = useBasket();
 	const [busyId, setBusyId] = useState<string | null>(null);
 	const [code, setCode] = useState('');
 	const [joining, setJoining] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [rowError, setRowError] = useState<{
+		tenantId: string;
+		message: string;
+	} | null>(null);
+	const [joinError, setJoinError] = useState<string | null>(null);
+	const [signingOut, setSigningOut] = useState(false);
 
-	const choose = async (tenantId: string) => {
+	// Pushed from Réglages: there is a sell page underneath to return to.
+	const pushed = useCanGoBack();
+
+	const sellerName =
+		[user?.givenName, user?.familyName].filter(Boolean).join(' ') ||
+		user?.name ||
+		user?.username ||
+		profile?.username ||
+		null;
+
+	const goToSell = () => {
+		if (pushed) {
+			router.dismissTo('/sell');
+		} else {
+			router.replace('/sell');
+		}
+	};
+
+	const switchTo = async (tenantId: string) => {
 		setBusyId(tenantId);
-		setError(null);
 		try {
 			await selectTenant(tenantId);
-			router.replace('/sell');
+			goToSell();
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			setRowError({ tenantId, message: messageOf(e) });
 		} finally {
 			setBusyId(null);
 		}
 	};
 
+	const choose = (tenantId: string) => {
+		setRowError(null);
+		setJoinError(null);
+		if (tenantId === tenant?.tenantId) {
+			goToSell();
+			return;
+		}
+		if (!canSellIn(tenantId)) {
+			setRowError({ tenantId, message: NO_SELL_RIGHTS });
+			return;
+		}
+		if (tenant && itemCount > 0) {
+			Alert.alert(
+				"Changer d'association ?",
+				'Le panier en cours sera vidé.',
+				[
+					{ text: 'Annuler', style: 'cancel' },
+					{
+						text: 'Changer',
+						style: 'destructive',
+						onPress: () => switchTo(tenantId),
+					},
+				],
+			);
+			return;
+		}
+		switchTo(tenantId);
+	};
+
 	const join = async () => {
-		if (joining || !code.trim()) {
+		if (joining || !code) {
 			return;
 		}
 		setJoining(true);
-		setError(null);
+		setJoinError(null);
+		setRowError(null);
 		try {
-			await joinTenant(code.trim());
-			router.replace('/sell');
+			await joinTenant(code);
+			goToSell();
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			setJoinError(joinErrorMessage(e));
 		} finally {
 			setJoining(false);
 		}
 	};
 
+	const disconnect = async () => {
+		if (signingOut) {
+			return;
+		}
+		setSigningOut(true);
+		await signOut();
+		// Cast: expo-router types `reset` route names as `never` for a generic param list.
+		navigation.reset({ index: 0, routes: [{ name: 'index' as never }] });
+	};
+
+	const busy = busyId !== null || joining || signingOut;
+
 	return (
 		<SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-			<ScrollView contentContainerStyle={styles.content}>
-				<Text style={styles.title}>Choisir l'association</Text>
+			{pushed && <ScreenHeader title="Changer d'association" />}
+			<ScrollView
+				contentContainerStyle={styles.content}
+				keyboardShouldPersistTaps="handled"
+				automaticallyAdjustKeyboardInsets
+			>
+				{!pushed && (
+					<Text style={styles.title} accessibilityRole="header">
+						Choisir l'association
+					</Text>
+				)}
+				{sellerName ? (
+					<Text style={styles.signedInAs}>
+						Connecté en tant que{' '}
+						<Text style={styles.signedInName}>{sellerName}</Text>
+					</Text>
+				) : null}
 				<Text style={styles.subtitle}>
 					{tenants.length
 						? 'Vos ventes seront enregistrées pour cette association.'
@@ -82,38 +195,89 @@ export default function TenantScreen() {
 
 				{tenants.map((item) => {
 					const active = item.tenantId === tenant?.tenantId;
+					const canSell = canSellIn(item.tenantId);
+					const roles = rolesLabel(item.roles);
+					const error =
+						rowError?.tenantId === item.tenantId
+							? rowError.message
+							: null;
 					return (
-						<Pressable
-							key={item.tenantId}
-							style={({ pressed }) => [
-								styles.row,
-								active && styles.rowActive,
-								pressed && styles.rowPressed,
-							]}
-							onPress={() => choose(item.tenantId)}
-							disabled={busyId !== null}
-							accessibilityRole="button"
-						>
-							<View style={styles.rowText}>
-								<Text style={styles.name}>{item.name}</Text>
-								<Text style={styles.roles}>
-									{rolesLabel(item.roles)}
+						<View key={item.tenantId} style={styles.rowBlock}>
+							<Pressable
+								style={({ pressed }) => [
+									styles.row,
+									active && styles.rowActive,
+									pressed && styles.rowPressed,
+								]}
+								onPress={() => choose(item.tenantId)}
+								disabled={busy}
+								accessibilityRole="button"
+								accessibilityLabel={[
+									item.name,
+									roles,
+									active ? 'association actuelle' : null,
+									canSell ? null : 'consultation seule',
+								]
+									.filter(Boolean)
+									.join(', ')}
+								accessibilityState={{
+									selected: active,
+									busy: busyId === item.tenantId,
+									disabled: busy,
+								}}
+							>
+								<View style={styles.rowText}>
+									<Text
+										style={[
+											styles.name,
+											!canSell && styles.nameMuted,
+										]}
+									>
+										{item.name}
+									</Text>
+									<Text style={styles.roles}>{roles}</Text>
+									{active || !canSell ? (
+										<View style={styles.tags}>
+											{active && (
+												<Text style={styles.tagActive}>
+													Actuelle
+												</Text>
+											)}
+											{!canSell && (
+												<Text style={styles.tagMuted}>
+													Consultation seule
+												</Text>
+											)}
+										</View>
+									) : null}
+								</View>
+								{busyId === item.tenantId ? (
+									<ActivityIndicator color={COLORS.brand} />
+								) : (
+									<Ionicons
+										name={
+											active
+												? 'checkmark-circle'
+												: 'chevron-forward'
+										}
+										size={22}
+										color={
+											active
+												? COLORS.brand
+												: COLORS.inkFaint
+										}
+									/>
+								)}
+							</Pressable>
+							{error ? (
+								<Text
+									style={styles.error}
+									accessibilityRole="alert"
+								>
+									{error}
 								</Text>
-							</View>
-							{busyId === item.tenantId ? (
-								<ActivityIndicator color="#A91B3A" />
-							) : (
-								<Ionicons
-									name={
-										active
-											? 'checkmark-circle'
-											: 'chevron-forward'
-									}
-									size={22}
-									color={active ? '#A91B3A' : '#B8B2A8'}
-								/>
-							)}
-						</Pressable>
+							) : null}
+						</View>
 					);
 				})}
 
@@ -123,23 +287,36 @@ export default function TenantScreen() {
 						<TextInput
 							style={styles.input}
 							placeholder="Code d'invitation"
-							placeholderTextColor="#4A4A4A"
+							placeholderTextColor={COLORS.placeholder}
+							accessibilityLabel="Code d'invitation"
 							keyboardType="number-pad"
+							textContentType="oneTimeCode"
+							maxLength={16}
+							returnKeyType="go"
+							onSubmitEditing={join}
 							value={code}
-							onChangeText={setCode}
+							onChangeText={(text) => {
+								setCode(text.replace(/\D/g, ''));
+								setJoinError(null);
+							}}
 							editable={!joining}
 						/>
 						<Pressable
 							style={[
 								styles.joinBtn,
-								(joining || !code.trim()) && styles.joinBtnOff,
+								(joining || !code) && styles.joinBtnOff,
 							]}
 							onPress={join}
-							disabled={joining || !code.trim()}
+							disabled={joining || !code}
 							accessibilityRole="button"
+							accessibilityLabel="Rejoindre"
+							accessibilityState={{
+								disabled: joining || !code,
+								busy: joining,
+							}}
 						>
 							{joining ? (
-								<ActivityIndicator color="#ffffff" />
+								<ActivityIndicator color={COLORS.onBrand} />
 							) : (
 								<Text style={styles.joinBtnText}>
 									Rejoindre
@@ -147,75 +324,120 @@ export default function TenantScreen() {
 							)}
 						</Pressable>
 					</View>
+					{joinError ? (
+						<Text style={styles.error} accessibilityRole="alert">
+							{joinError}
+						</Text>
+					) : null}
 				</View>
 
-				{error && <Text style={styles.error}>{error}</Text>}
+				<Pressable
+					onPress={disconnect}
+					disabled={signingOut}
+					style={({ pressed }) => [
+						styles.signOut,
+						pressed && styles.rowPressed,
+					]}
+					accessibilityRole="button"
+					accessibilityState={{ busy: signingOut }}
+					hitSlop={8}
+				>
+					{signingOut ? (
+						<ActivityIndicator color={COLORS.brand} />
+					) : (
+						<Text style={styles.signOutText}>
+							Ce n'est pas vous ?{' '}
+							<Text style={styles.signOutLink}>
+								Se déconnecter
+							</Text>
+						</Text>
+					)}
+				</Pressable>
 			</ScrollView>
 		</SafeAreaView>
 	);
 }
 
 const styles = StyleSheet.create({
-	safe: { flex: 1, backgroundColor: '#FAF7F2' },
+	safe: { flex: 1, backgroundColor: COLORS.canvas },
 	content: { padding: 24, gap: 12 },
-	title: {
-		fontSize: 26,
-		fontFamily: FONT.black,
-		color: '#A91B3A',
-		letterSpacing: 0.3,
-	},
-	subtitle: {
-		fontSize: 15,
-		fontFamily: FONT.regular,
-		color: '#4A4A4A',
-		marginBottom: 8,
-	},
+	title: { ...TYPE.display, letterSpacing: 0.3 },
+	signedInAs: TYPE.secondary,
+	signedInName: { fontFamily: FONT.bold, color: COLORS.ink },
+	subtitle: { ...TYPE.body, color: COLORS.inkMuted, marginBottom: 8 },
+	rowBlock: { gap: 6 },
 	row: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		gap: 14,
-		backgroundColor: '#ffffff',
+		backgroundColor: COLORS.surface,
 		borderWidth: 1,
-		borderColor: '#E5E1DA',
+		borderColor: COLORS.border,
 		borderRadius: 14,
 		paddingHorizontal: 16,
 		paddingVertical: 16,
 	},
-	rowActive: { borderColor: '#A91B3A' },
+	rowActive: { borderColor: COLORS.brand },
 	rowPressed: { opacity: 0.6 },
 	rowText: { flex: 1, gap: 3 },
-	name: { fontSize: 17, fontFamily: FONT.bold, color: '#1A1A1A' },
-	roles: { fontSize: 13, fontFamily: FONT.regular, color: '#4A4A4A' },
+	name: TYPE.headline,
+	nameMuted: { color: COLORS.inkMuted },
+	roles: { ...TYPE.caption, color: COLORS.inkMuted },
+	tags: { flexDirection: 'row', gap: 6, marginTop: 4 },
+	tagActive: {
+		...TYPE.caption,
+		fontFamily: FONT.bold,
+		color: COLORS.brand,
+		backgroundColor: COLORS.brandSoft,
+		borderRadius: 6,
+		paddingHorizontal: 8,
+		paddingVertical: 2,
+		overflow: 'hidden',
+	},
+	tagMuted: {
+		...TYPE.caption,
+		fontFamily: FONT.bold,
+		color: COLORS.inkMuted,
+		backgroundColor: COLORS.divider,
+		borderRadius: 6,
+		paddingHorizontal: 8,
+		paddingVertical: 2,
+		overflow: 'hidden',
+	},
 	joinBlock: { marginTop: 20, gap: 10 },
-	joinTitle: { fontSize: 15, fontFamily: FONT.bold, color: '#1A1A1A' },
+	joinTitle: TYPE.bodyBold,
 	joinRow: { flexDirection: 'row', gap: 10 },
 	input: {
 		flex: 1,
 		borderWidth: 1,
-		borderColor: '#E5E1DA',
+		borderColor: COLORS.border,
 		borderRadius: 12,
 		paddingHorizontal: 16,
 		paddingVertical: 14,
+		minHeight: MIN_TOUCH + 4,
 		fontSize: 14,
 		fontFamily: FONT.regular,
-		color: '#1A1A1A',
-		backgroundColor: '#ffffff',
+		color: COLORS.ink,
+		backgroundColor: COLORS.surface,
 	},
 	joinBtn: {
-		backgroundColor: '#A91B3A',
+		backgroundColor: COLORS.brand,
 		borderRadius: 12,
 		paddingHorizontal: 20,
 		alignItems: 'center',
 		justifyContent: 'center',
 		minWidth: 110,
+		minHeight: MIN_TOUCH + 4,
 	},
 	joinBtnOff: { opacity: 0.5 },
-	joinBtnText: { color: '#ffffff', fontSize: 15, fontFamily: FONT.bold },
-	error: {
-		color: '#B3261E',
-		fontSize: 14,
-		fontFamily: FONT.regular,
-		textAlign: 'center',
-		marginTop: 8,
+	joinBtnText: { ...TYPE.bodyBold, color: COLORS.onBrand },
+	error: { ...TYPE.secondary, color: COLORS.danger },
+	signOut: {
+		marginTop: 24,
+		minHeight: MIN_TOUCH,
+		alignItems: 'center',
+		justifyContent: 'center',
 	},
+	signOutText: { ...TYPE.secondary, textAlign: 'center' },
+	signOutLink: { fontFamily: FONT.bold, color: COLORS.brand },
 });

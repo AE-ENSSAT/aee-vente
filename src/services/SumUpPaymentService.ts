@@ -2,12 +2,17 @@
 import { PermissionsAndroid, Platform } from 'react-native';
 import { SUMUP_AFFILIATE_KEY } from '@/constants/sumup';
 import { SumUp } from '@/modules/sumup-tap-to-pay-sdk-react-native';
-import type {
-	PaymentMethod,
-	PaymentResult,
-	PaymentService,
-	TapToPayAvailability,
+import {
+	type PaymentMethod,
+	type PaymentResult,
+	type PaymentService,
+	PaymentSetupError,
+	type PayStage,
+	type TapToPayAvailability,
 } from './PaymentService';
+
+const BLUETOOTH_DENIED_MESSAGE =
+	"Autorisez l'accès Bluetooth à AEE Vente dans les réglages du téléphone pour utiliser le terminal.";
 
 /** Android 12+ requires runtime Bluetooth permissions before using the card reader. */
 async function requestBluetoothPermissions(): Promise<boolean> {
@@ -36,7 +41,20 @@ async function requestBluetoothPermissions(): Promise<boolean> {
 export class SumUpPaymentService implements PaymentService {
 	/** The tenant's key, kept so a login that failed can be retried on the next payment. */
 	private token: string | null = null;
-	private session: { token: string; login: Promise<unknown> } | null = null;
+	private session: {
+		token: string;
+		login: Promise<unknown>;
+		settled: boolean;
+	} | null = null;
+	private releasing: Promise<void> | null = null;
+	/** SDK charges still running: a logout must never land under one. */
+	private charging = new Set<Promise<unknown>>();
+
+	private chargesSettled(): Promise<void> {
+		return Promise.all(
+			[...this.charging].map((charge) => charge.catch(() => undefined)),
+		).then(() => undefined);
+	}
 
 	private ensureLoggedIn(): Promise<unknown> {
 		if (this.session) {
@@ -47,9 +65,13 @@ export class SumUpPaymentService implements PaymentService {
 			return this.login(this.token);
 		}
 		// Refusing beats charging through whichever account happened to be logged in last.
-		throw new Error(
-			'Aucune clé SumUp pour cette association — vérifiez sa configuration de paiement.',
+		throw new PaymentSetupError(
+			'Aucun compte SumUp pour cette association. Vérifiez sa configuration de paiement.',
 		);
+	}
+
+	private get loginOutstanding(): boolean {
+		return !this.session?.settled;
 	}
 
 	/** One login per token, shared by every caller; a new token switches account. */
@@ -61,17 +83,28 @@ export class SumUpPaymentService implements PaymentService {
 		// or the SDK keeps taking money into the association we just left. Best-effort.
 		const previous = this.session;
 		this.token = accessToken;
+		// A logout still running from release() would otherwise end this new session.
 		const login = (
-			previous ? SumUp.logout().catch(() => undefined) : Promise.resolve()
+			previous
+				? this.chargesSettled()
+						.then(() => SumUp.logout())
+						.catch(() => undefined)
+				: (this.releasing ?? Promise.resolve())
 		)
 			.then(() => SumUp.login(accessToken, SUMUP_AFFILIATE_KEY))
+			.then((status) => {
+				if (this.session?.login === login) {
+					this.session.settled = true;
+				}
+				return status;
+			})
 			.catch((error) => {
 				if (this.session?.login === login) {
 					this.session = null; // let the next call retry
 				}
 				throw error;
 			});
-		this.session = { token: accessToken, login };
+		this.session = { token: accessToken, login, settled: false };
 		return login;
 	}
 
@@ -79,26 +112,72 @@ export class SumUpPaymentService implements PaymentService {
 		await this.login(accessToken);
 	}
 
+	release(): Promise<void> {
+		const previous = this.session;
+		this.token = null;
+		this.session = null;
+		if (!previous) {
+			return this.releasing ?? Promise.resolve();
+		}
+		const releasing = previous.login
+			.catch(() => undefined)
+			.then(() => this.chargesSettled())
+			.then(() => SumUp.logout())
+			.catch(() => undefined)
+			.finally(() => {
+				if (this.releasing === releasing) {
+					this.releasing = null;
+				}
+			});
+		this.releasing = releasing;
+		return releasing;
+	}
+
 	async pay(
 		method: PaymentMethod,
 		amountCents: number,
+		onStage?: (stage: PayStage) => void,
 	): Promise<PaymentResult> {
-		await this.ensureLoggedIn();
-		if (method === 'bluetoothCardReader') {
-			await requestBluetoothPermissions();
+		if (this.loginOutstanding) {
+			onStage?.('connecting');
 		}
-		return SumUp.pay({ method, amount: amountCents, currency: 'EUR' });
+		await this.ensureLoggedIn();
+		if (
+			method === 'bluetoothCardReader' &&
+			!(await requestBluetoothPermissions())
+		) {
+			throw new PaymentSetupError(BLUETOOTH_DENIED_MESSAGE);
+		}
+		onStage?.('paying');
+		const charge = SumUp.pay({
+			method,
+			amount: amountCents,
+			currency: 'EUR',
+		});
+		this.charging.add(charge);
+		try {
+			return await charge;
+		} finally {
+			this.charging.delete(charge);
+		}
 	}
 
 	async openReaderSettings(): Promise<void> {
 		await this.ensureLoggedIn();
-		await requestBluetoothPermissions();
+		if (!(await requestBluetoothPermissions())) {
+			throw new PaymentSetupError(BLUETOOTH_DENIED_MESSAGE);
+		}
 		await SumUp.openCardReaderSettings();
+	}
+
+	async checkTapToPayAvailability(): Promise<TapToPayAvailability> {
+		await this.ensureLoggedIn();
+		return SumUp.checkTapToPayAvailability();
 	}
 
 	async activateTapToPay(): Promise<TapToPayAvailability> {
 		if (Platform.OS !== 'ios') {
-			throw new Error(
+			throw new PaymentSetupError(
 				'Tap to Pay sur iPhone est disponible uniquement sur iOS.',
 			);
 		}
@@ -108,7 +187,7 @@ export class SumUpPaymentService implements PaymentService {
 
 	async presentTapToPayEducation(): Promise<void> {
 		if (Platform.OS !== 'ios') {
-			throw new Error(
+			throw new PaymentSetupError(
 				'Tap to Pay sur iPhone est disponible uniquement sur iOS.',
 			);
 		}

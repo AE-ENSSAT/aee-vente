@@ -1,80 +1,119 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { FONT } from '../theme';
+import { hapticAdd } from '../haptics';
+import { COLORS, MAX_FONT_SCALE, MIN_TOUCH, TYPE } from '../theme';
 
 interface Props {
 	quantity: number;
 	onIncrement: () => void;
 	onDecrement: () => void;
+	/** Takes the whole line out, whatever its quantity. */
 	onRemove: () => void;
+	/** Names the line for screen readers: "Ajouter 1 Café". */
+	itemName?: string;
 }
 
+const STEP = 38;
+const SLOP = Math.ceil((MIN_TOUCH - STEP) / 2);
+
 /**
- * Trash button (clears the line) next to a −/+ stepper, shared by the basket rows and the
- * detail sheet. At quantity 0 the trash is hidden but keeps its footprint, so the layout
- * never resizes. Designed for a white surface: the grey stepper needs a non-grey backdrop.
+ * The "🗑 | − n +" pill used wherever a basket line's quantity is edited. The trash is a
+ * segment of its own, so clearing a line of 10 is one tap, and the pill never changes width.
  */
 export function QuantityControls({
 	quantity,
 	onIncrement,
 	onDecrement,
 	onRemove,
+	itemName,
 }: Props) {
 	const empty = quantity === 0;
+	const subject = itemName ? ` ${itemName}` : '';
+
 	return (
-		<View style={styles.controls}>
+		<View style={styles.pill}>
 			<Pressable
 				onPress={onRemove}
 				disabled={empty}
-				style={[styles.removeBtn, empty && styles.hidden]}
+				hitSlop={{ top: SLOP, bottom: SLOP, left: SLOP }}
+				style={({ pressed }) => [
+					styles.btn,
+					empty && styles.disabled,
+					pressed && styles.pressed,
+				]}
+				accessibilityRole="button"
+				accessibilityLabel={`Supprimer${subject} du panier`}
+				accessibilityState={{ disabled: empty }}
 			>
-				<Ionicons name="trash-outline" size={22} color="#A91B3A" />
+				<Ionicons
+					name="trash-outline"
+					size={18}
+					color={empty ? COLORS.inkSubtle : COLORS.danger}
+				/>
 			</Pressable>
-			<View style={styles.stepper}>
-				<Pressable
-					onPress={onDecrement}
-					disabled={empty}
-					style={[styles.stepBtn, empty && styles.stepBtnDisabled]}
-				>
-					<Ionicons name="remove" size={22} color="#1A1A1A" />
-				</Pressable>
-				<Text style={styles.qty}>{quantity}</Text>
-				<Pressable onPress={onIncrement} style={styles.stepBtn}>
-					<Ionicons name="add" size={22} color="#1A1A1A" />
-				</Pressable>
-			</View>
+			<View style={styles.divider} />
+			<Pressable
+				onPress={() => {
+					hapticAdd();
+					onDecrement();
+				}}
+				disabled={empty}
+				hitSlop={{ top: SLOP, bottom: SLOP }}
+				style={({ pressed }) => [
+					styles.btn,
+					empty && styles.disabled,
+					pressed && styles.pressed,
+				]}
+				accessibilityRole="button"
+				accessibilityLabel={`Retirer 1${subject}`}
+				accessibilityState={{ disabled: empty }}
+			>
+				<Ionicons name="remove" size={22} color={COLORS.ink} />
+			</Pressable>
+			<Text
+				style={styles.qty}
+				maxFontSizeMultiplier={MAX_FONT_SCALE}
+				accessibilityLabel={`Quantité ${quantity}`}
+			>
+				{quantity}
+			</Text>
+			<Pressable
+				onPress={() => {
+					hapticAdd();
+					onIncrement();
+				}}
+				hitSlop={{ top: SLOP, bottom: SLOP, right: SLOP }}
+				style={({ pressed }) => [styles.btn, pressed && styles.pressed]}
+				accessibilityRole="button"
+				accessibilityLabel={`Ajouter 1${subject}`}
+			>
+				<Ionicons name="add" size={22} color={COLORS.ink} />
+			</Pressable>
 		</View>
 	);
 }
 
 const styles = StyleSheet.create({
-	controls: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-	removeBtn: {
-		width: 36,
-		height: 36,
-		borderRadius: 18,
-		backgroundColor: '#E5E1DA',
+	pill: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		borderRadius: STEP / 2,
+		backgroundColor: COLORS.canvas,
+		borderWidth: StyleSheet.hairlineWidth,
+		borderColor: COLORS.border,
+	},
+	btn: {
+		width: STEP,
+		height: STEP,
 		alignItems: 'center',
 		justifyContent: 'center',
 	},
-	stepper: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-	stepBtn: {
-		width: 36,
-		height: 36,
-		borderRadius: 18,
-		backgroundColor: '#E5E1DA',
-		alignItems: 'center',
-		justifyContent: 'center',
+	divider: {
+		width: StyleSheet.hairlineWidth,
+		height: STEP - 16,
+		backgroundColor: COLORS.border,
 	},
-	stepBtnDisabled: { opacity: 0.4 },
-	qty: {
-		fontSize: 18,
-		fontFamily: FONT.bold,
-		color: '#1A1A1A',
-		minWidth: 24,
-		textAlign: 'center',
-	},
-	// Keeps the element's footprint but makes it invisible, so toggling it on/off never
-	// resizes a fixed-height parent.
-	hidden: { opacity: 0 },
+	disabled: { opacity: 0.35 },
+	pressed: { opacity: 0.55 },
+	qty: { ...TYPE.bodyBold, fontSize: 16, minWidth: 24, textAlign: 'center' },
 });

@@ -14,6 +14,7 @@ import { AuthProvider } from '@/src/presentation/auth/AuthContext';
 import { SessionGuard } from '@/src/presentation/auth/SessionGuard';
 import { BasketProvider } from '@/src/presentation/basket/BasketContext';
 import { SumUpProvider } from '@/src/presentation/sumup/SumUpContext';
+import { COLORS } from '@/src/presentation/theme';
 
 // Hold the splash until Montserrat is ready, so no text flashes in the system font.
 SplashScreen.preventAutoHideAsync();
@@ -54,6 +55,10 @@ export default function RootLayout() {
 								screenOptions={{
 									headerShown: false,
 									statusBarStyle: 'dark',
+									// Behind every transition, so a push never flashes white.
+									contentStyle: {
+										backgroundColor: COLORS.canvas,
+									},
 								}}
 							>
 								<Stack.Screen

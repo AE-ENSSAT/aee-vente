@@ -28,3 +28,15 @@ export function hapticError() {
 		() => {},
 	);
 }
+
+/** The lightest tick, for frequent actions such as adding an item to the basket. */
+export function hapticAdd() {
+	Haptics.selectionAsync().catch(() => {});
+}
+
+/** The system "warning" pattern, e.g. a destructive action that needs a confirmation. */
+export function hapticWarning() {
+	Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(
+		() => {},
+	);
+}
