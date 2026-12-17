@@ -1,7 +1,9 @@
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { useNavigation, useRouter } from 'expo-router';
-import type { ReactNode } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import {
+	ActivityIndicator,
+	Alert,
 	Platform,
 	Pressable,
 	ScrollView,
@@ -12,7 +14,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/src/presentation/auth/AuthContext';
 import { useBasket } from '@/src/presentation/basket/BasketContext';
-import { FONT, SCREEN_TITLE } from '@/src/presentation/theme';
+import { usePaymentMethods } from '@/src/presentation/checkout/usePaymentMethods';
+import { ScreenHeader } from '@/src/presentation/components/ScreenHeader';
+import { Toast } from '@/src/presentation/components/Toast';
+import {
+	type SumUpStatus,
+	useSumUp,
+} from '@/src/presentation/sumup/SumUpContext';
+import { COLORS, FONT, TYPE } from '@/src/presentation/theme';
 
 /** Roles as the API names them, in the wording a seller would recognise. */
 const ROLE_LABELS: Record<string, string> = {
@@ -22,23 +31,80 @@ const ROLE_LABELS: Record<string, string> = {
 	member: 'Membre',
 };
 
+const READER_STATUS: Record<SumUpStatus, string | null> = {
+	idle: null,
+	connecting: 'Connexion au compte SumUp…',
+	ready: 'Compte SumUp connecté',
+	unavailable: 'Aucun compte SumUp pour cette association',
+	error: 'Connexion SumUp impossible. Touchez pour réessayer',
+};
+
 /**
- * Account / settings screen: the seller, then history, the Tap to Pay help page, the
+ * Account / settings screen: the seller, then history, the payment hardware, the
  * association picker, and — last — sign out.
  */
 export default function SettingsScreen() {
 	const router = useRouter();
 	const navigation = useNavigation();
-	const { clear } = useBasket();
+	const { itemCount } = useBasket();
 	const { profile, tenant, user, signOut } = useAuth();
+	const methods = usePaymentMethods();
+	const sumup = useSumUp();
+	const [signingOut, setSigningOut] = useState(false);
+	const [openingReader, setOpeningReader] = useState(false);
+	const [readerError, setReaderError] = useState<string | null>(null);
+	const readerBusy = useRef(false);
 
 	const disconnect = async () => {
-		// RESET rather than replace, so the login screen becomes a fresh root and a back
-		// gesture can't return to the app. History is wiped on the next login.
-		clear();
+		setSigningOut(true);
 		await signOut();
+		// RESET rather than replace, so the login screen becomes a fresh root and a back
+		// gesture can't return to the app.
 		// Cast: expo-router types `reset` route names as `never` for a generic param list.
 		navigation.reset({ index: 0, routes: [{ name: 'index' as never }] });
+	};
+
+	const confirmSignOut = () => {
+		if (signingOut) {
+			return;
+		}
+		Alert.alert(
+			'Se déconnecter ?',
+			itemCount > 0 ? 'Le panier en cours sera vidé.' : undefined,
+			[
+				{ text: 'Annuler', style: 'cancel' },
+				{
+					text: 'Se déconnecter',
+					style: 'destructive',
+					onPress: disconnect,
+				},
+			],
+		);
+	};
+
+	const openReader = async () => {
+		if (sumup.status === 'error') {
+			sumup.retry();
+			return;
+		}
+		if (readerBusy.current) {
+			return;
+		}
+		readerBusy.current = true;
+		setOpeningReader(true);
+		setReaderError(null);
+		try {
+			await sumup.openReaderSettings();
+		} catch (e) {
+			setReaderError(
+				e instanceof Error
+					? e.message
+					: "Impossible d'ouvrir les réglages du lecteur.",
+			);
+		} finally {
+			readerBusy.current = false;
+			setOpeningReader(false);
+		}
 	};
 
 	// The API knows sellers only by their login handle; the real name lives in Keycloak.
@@ -51,33 +117,23 @@ export default function SettingsScreen() {
 		'Vendeur';
 	const sellerRole =
 		profile?.roles.map((role) => ROLE_LABELS[role] ?? role).join(' · ') ??
-		tenant?.name ??
-		'';
+		null;
 
 	return (
 		<SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-			<View style={styles.header}>
-				<Pressable
-					onPress={() => router.back()}
-					style={styles.backBtn}
-					accessibilityRole="button"
-					accessibilityLabel="Retour"
-					hitSlop={8}
-				>
-					<Ionicons name="chevron-back" size={26} color="#1A1A1A" />
-				</Pressable>
-				<Text style={styles.title}>Réglages</Text>
-				<View style={styles.backBtn} />
-			</View>
+			<ScreenHeader title="Réglages" />
 
 			<ScrollView
 				contentContainerStyle={styles.content}
 				showsVerticalScrollIndicator={false}
 			>
-				{/* Seller identity */}
 				<View style={styles.profile}>
 					<View style={styles.avatar}>
-						<Ionicons name="person" size={34} color="#ffffff" />
+						<Ionicons
+							name="person"
+							size={34}
+							color={COLORS.onBrand}
+						/>
 					</View>
 					<View style={styles.profileText}>
 						<Text style={styles.name}>{sellerName}</Text>
@@ -90,19 +146,43 @@ export default function SettingsScreen() {
 					</View>
 				</View>
 
-				{/* Menu */}
 				<View style={styles.menu}>
 					<MenuRow
 						icon={
 							<Ionicons
 								name="receipt-outline"
 								size={22}
-								color="#A91B3A"
+								color={COLORS.brand}
 							/>
 						}
 						label="Historique des transactions"
 						onPress={() => router.push('/transactions')}
 					/>
+					{methods.includes('bluetoothCardReader') && (
+						<MenuRow
+							icon={
+								<MaterialIcons
+									name="point-of-sale"
+									size={22}
+									color={COLORS.brand}
+								/>
+							}
+							label="Lecteur de carte SumUp"
+							subtitle={READER_STATUS[sumup.status]}
+							subtitleTone={
+								sumup.status === 'error' ? 'danger' : 'muted'
+							}
+							busy={
+								openingReader || sumup.status === 'connecting'
+							}
+							onPress={openReader}
+							accessibilityHint={
+								sumup.status === 'error'
+									? 'Relance la connexion SumUp'
+									: 'Ouvre les réglages du lecteur Bluetooth'
+							}
+						/>
+					)}
 					{/* Tap to Pay on iPhone is iOS-only — hide it on Android. */}
 					{Platform.OS === 'ios' && (
 						<MenuRow
@@ -110,7 +190,7 @@ export default function SettingsScreen() {
 								<MaterialIcons
 									name="contactless"
 									size={22}
-									color="#A91B3A"
+									color={COLORS.brand}
 								/>
 							}
 							label="Tap to Pay sur iPhone"
@@ -125,25 +205,33 @@ export default function SettingsScreen() {
 							<Ionicons
 								name="swap-horizontal-outline"
 								size={22}
-								color="#A91B3A"
+								color={COLORS.brand}
 							/>
 						}
 						label="Changer d'association"
+						subtitle={tenant ? `Actuelle : ${tenant.name}` : null}
 						onPress={() => router.push('/tenant')}
 					/>
-					<MenuRow
-						icon={
-							<Ionicons
-								name="log-out-outline"
-								size={22}
-								color="#B3261E"
-							/>
-						}
-						label="Se déconnecter"
-						destructive
-						onPress={disconnect}
-					/>
 				</View>
+
+				<Toast
+					message={readerError}
+					onDismiss={() => setReaderError(null)}
+				/>
+
+				<MenuRow
+					icon={
+						<Ionicons
+							name="log-out-outline"
+							size={22}
+							color={COLORS.danger}
+						/>
+					}
+					label="Se déconnecter"
+					destructive
+					busy={signingOut}
+					onPress={confirmSignOut}
+				/>
 			</ScrollView>
 		</SafeAreaView>
 	);
@@ -152,57 +240,80 @@ export default function SettingsScreen() {
 function MenuRow({
 	icon,
 	label,
+	subtitle,
+	subtitleTone = 'muted',
 	onPress,
 	destructive,
+	busy,
+	accessibilityHint,
 }: {
 	icon: ReactNode;
 	label: string;
+	subtitle?: string | null;
+	subtitleTone?: 'muted' | 'danger';
 	onPress: () => void;
 	destructive?: boolean;
+	busy?: boolean;
+	accessibilityHint?: string;
 }) {
 	return (
 		<Pressable
 			onPress={onPress}
+			disabled={busy}
 			style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
 			accessibilityRole="button"
+			accessibilityLabel={subtitle ? `${label}, ${subtitle}` : label}
+			accessibilityHint={accessibilityHint}
+			accessibilityState={{ busy: !!busy, disabled: !!busy }}
 		>
 			<View style={styles.rowIcon}>{icon}</View>
-			<Text
-				style={[styles.rowLabel, destructive && styles.rowLabelDanger]}
-			>
-				{label}
-			</Text>
-			{!destructive && (
-				<Ionicons name="chevron-forward" size={20} color="#B8B2A8" />
+			<View style={styles.rowText}>
+				<Text
+					style={[
+						styles.rowLabel,
+						destructive && styles.rowLabelDanger,
+					]}
+				>
+					{label}
+				</Text>
+				{subtitle ? (
+					<Text
+						style={[
+							styles.rowSubtitle,
+							subtitleTone === 'danger' && styles.rowLabelDanger,
+						]}
+					>
+						{subtitle}
+					</Text>
+				) : null}
+			</View>
+			{busy ? (
+				<ActivityIndicator
+					color={destructive ? COLORS.danger : COLORS.brand}
+				/>
+			) : (
+				!destructive && (
+					<Ionicons
+						name="chevron-forward"
+						size={20}
+						color={COLORS.inkFaint}
+					/>
+				)
 			)}
 		</Pressable>
 	);
 }
 
 const styles = StyleSheet.create({
-	safe: { flex: 1, backgroundColor: '#FAF7F2' },
-	header: {
-		flexDirection: 'row',
-		alignItems: 'center',
-		justifyContent: 'space-between',
-		paddingHorizontal: 12,
-		paddingVertical: 8,
-	},
-	backBtn: {
-		width: 40,
-		height: 40,
-		alignItems: 'center',
-		justifyContent: 'center',
-	},
-	title: SCREEN_TITLE,
+	safe: { flex: 1, backgroundColor: COLORS.canvas },
 	content: { padding: 20, gap: 22, paddingBottom: 40 },
 	profile: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		gap: 16,
-		backgroundColor: '#ffffff',
+		backgroundColor: COLORS.surface,
 		borderWidth: 1,
-		borderColor: '#E5E1DA',
+		borderColor: COLORS.border,
 		borderRadius: 16,
 		padding: 18,
 	},
@@ -210,33 +321,30 @@ const styles = StyleSheet.create({
 		width: 64,
 		height: 64,
 		borderRadius: 32,
-		backgroundColor: '#A91B3A',
+		backgroundColor: COLORS.brand,
 		alignItems: 'center',
 		justifyContent: 'center',
 	},
 	profileText: { flex: 1, gap: 3 },
-	name: { fontSize: 20, fontFamily: FONT.black, color: '#1A1A1A' },
-	role: { fontSize: 14, fontFamily: FONT.regular, color: '#4A4A4A' },
-	tenant: { fontSize: 13, fontFamily: FONT.regular, color: '#8A8378' },
+	name: TYPE.title,
+	role: TYPE.secondary,
+	tenant: { ...TYPE.caption, fontFamily: FONT.bold },
 	menu: { gap: 10 },
 	row: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		gap: 14,
-		backgroundColor: '#ffffff',
+		backgroundColor: COLORS.surface,
 		borderWidth: 1,
-		borderColor: '#E5E1DA',
+		borderColor: COLORS.border,
 		borderRadius: 14,
 		paddingHorizontal: 16,
 		paddingVertical: 16,
 	},
 	rowPressed: { opacity: 0.6 },
 	rowIcon: { width: 26, alignItems: 'center' },
-	rowLabel: {
-		flex: 1,
-		fontSize: 16,
-		fontFamily: FONT.bold,
-		color: '#1A1A1A',
-	},
-	rowLabelDanger: { color: '#B3261E' },
+	rowText: { flex: 1, gap: 2 },
+	rowLabel: TYPE.label,
+	rowSubtitle: TYPE.caption,
+	rowLabelDanger: { color: COLORS.danger },
 });

@@ -3,10 +3,13 @@ import {
 	type ReactNode,
 	useCallback,
 	useContext,
+	useEffect,
 	useMemo,
 	useReducer,
+	useRef,
 } from 'react';
 import type { BasketItem, Product, Variant } from '@/src/domain/models';
+import { useAuth } from '@/src/presentation/auth/AuthContext';
 
 /** Stable identity of a basket line. A no-variant line keys on the product id alone. */
 export function basketLineKey(
@@ -89,12 +92,39 @@ interface BasketContextValue {
 	remove: (key: string) => void;
 	clear: () => void;
 	quantityOf: (productId: string, variantId?: string | null) => number;
+	/**
+	 * Units per product id, every variant line summed — what a tile's badge shows. Rebuilt
+	 * only when the basket changes, so it can feed `React.memo` tiles as a plain number.
+	 */
+	productQuantities: ReadonlyMap<string, number>;
 }
 
-const BasketContext = createContext<BasketContextValue | null>(null);
+/** The basket's actions alone: stable for the provider's lifetime, so reading them never re-renders. */
+export type BasketActions = Pick<
+	BasketContextValue,
+	'addProduct' | 'increment' | 'decrement' | 'remove' | 'clear'
+>;
 
+const BasketContext = createContext<BasketContextValue | null>(null);
+const BasketActionsContext = createContext<BasketActions | null>(null);
+
+/**
+ * Must sit under `AuthProvider`: the basket belongs to one seller in one association, so it
+ * is emptied whenever the tenant changes — a switch, a sign-out or an expired session all
+ * pass through `tenant = null`.
+ */
 export function BasketProvider({ children }: { children: ReactNode }) {
 	const [items, dispatch] = useReducer(basketReducer, []);
+	const { tenant } = useAuth();
+	const tenantId = tenant?.tenantId ?? null;
+	const lastTenantId = useRef(tenantId);
+
+	useEffect(() => {
+		if (lastTenantId.current !== tenantId) {
+			lastTenantId.current = tenantId;
+			dispatch({ type: 'clear' });
+		}
+	}, [tenantId]);
 
 	// Memoized with no deps so their identity never changes — otherwise every `items` change
 	// would re-run consumers that capture them.
@@ -117,7 +147,19 @@ export function BasketProvider({ children }: { children: ReactNode }) {
 	);
 	const clear = useCallback(() => dispatch({ type: 'clear' }), []);
 
+	const actions = useMemo<BasketActions>(
+		() => ({ addProduct, increment, decrement, remove, clear }),
+		[addProduct, increment, decrement, remove, clear],
+	);
+
 	const value = useMemo<BasketContextValue>(() => {
+		const productQuantities = new Map<string, number>();
+		for (const i of items) {
+			productQuantities.set(
+				i.product.id,
+				(productQuantities.get(i.product.id) ?? 0) + i.quantity,
+			);
+		}
 		const itemCount = items.reduce((sum, i) => sum + i.quantity, 0);
 		const totalCents = items.reduce(
 			(sum, i) => sum + i.quantity * linePrice(i),
@@ -132,6 +174,7 @@ export function BasketProvider({ children }: { children: ReactNode }) {
 			decrement,
 			remove,
 			clear,
+			productQuantities,
 			quantityOf: (productId, variantId = null) =>
 				items.find(
 					(i) => itemKey(i) === basketLineKey(productId, variantId),
@@ -140,9 +183,11 @@ export function BasketProvider({ children }: { children: ReactNode }) {
 	}, [items, addProduct, increment, decrement, remove, clear]);
 
 	return (
-		<BasketContext.Provider value={value}>
-			{children}
-		</BasketContext.Provider>
+		<BasketActionsContext.Provider value={actions}>
+			<BasketContext.Provider value={value}>
+				{children}
+			</BasketContext.Provider>
+		</BasketActionsContext.Provider>
 	);
 }
 
@@ -150,6 +195,16 @@ export function useBasket(): BasketContextValue {
 	const ctx = useContext(BasketContext);
 	if (!ctx) {
 		throw new Error('useBasket must be used within a BasketProvider');
+	}
+	return ctx;
+}
+
+export function useBasketActions(): BasketActions {
+	const ctx = useContext(BasketActionsContext);
+	if (!ctx) {
+		throw new Error(
+			'useBasketActions must be used within a BasketProvider',
+		);
 	}
 	return ctx;
 }

@@ -1,9 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { TrueSheet } from '@lodev09/react-native-true-sheet';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
 	Alert,
-	type LayoutChangeEvent,
 	Pressable,
 	ScrollView,
 	type ScrollViewInstance,
@@ -12,15 +11,29 @@ import {
 	View,
 } from 'react-native';
 import type { BasketItem, Product } from '@/src/domain/models';
+import { useAuth } from '@/src/presentation/auth/AuthContext';
 import {
 	basketLineKey,
 	linePrice,
 	useBasket,
+	useBasketActions,
 } from '@/src/presentation/basket/BasketContext';
+import { hapticWarning } from '@/src/presentation/haptics';
 import { formatEuros } from '@/src/presentation/money';
-import { BOTTOM_GAP, FONT, SCREEN_TITLE } from '../theme';
+import {
+	BOTTOM_GAP,
+	COLORS,
+	FONT,
+	HEADER_BUTTON,
+	MAX_FONT_SCALE,
+	SPACE,
+	TYPE,
+} from '../theme';
 import { useBottomSpace } from '../useBottomSpace';
+import { CloseButton, IconButton } from './IconButton';
 import { PrimaryButton } from './PrimaryButton';
+import { QuantityControls } from './QuantityControls';
+import { SheetHeader } from './SheetHeader';
 
 interface Props {
 	visible: boolean;
@@ -31,16 +44,11 @@ interface Props {
 	onCheckout: () => void;
 }
 
-const GAP = 16;
-
-/** Outer gap between the sheet's cards and the screen's rounded edge. */
-const CARD_INSET = 3;
-
-const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 } as const;
+const PAD = 20;
 
 /**
  * Basket sheet on the native OS sheet (react-native-true-sheet), detents 0.7 and full.
- * Header and footer are pinned; only the list scrolls, under a floating footer.
+ * Header and footer are pinned; only the list scrolls, under the footer.
  */
 export function BasketSheet({
 	visible,
@@ -52,12 +60,14 @@ export function BasketSheet({
 	const list = useRef<ScrollViewInstance>(null);
 	const presented = useRef(false);
 	const { items, totalCents, itemCount, clear } = useBasket();
+	const { canSell } = useAuth();
 	// The sheet opts out of true-sheet's auto safe-area, so the footer clears the system bar
 	// itself. Read in the host, which is under the app-root SafeAreaProvider — on Android the
 	// sheet itself renders in a separate window.
 	const footerBottom = useBottomSpace(BOTTOM_GAP);
 
 	const confirmClear = useCallback(() => {
+		hapticWarning();
 		Alert.alert(
 			'Vider le panier',
 			'Voulez-vous vraiment vider le panier ?',
@@ -67,12 +77,6 @@ export function BasketSheet({
 			],
 		);
 	}, [clear]);
-
-	// The footer floats over the scroll content, so the list reserves its height.
-	const [footerHeight, setFooterHeight] = useState(0);
-	const onFooterLayout = useCallback((e: LayoutChangeEvent) => {
-		setFooterHeight(e.nativeEvent.layout.height);
-	}, []);
 
 	// Skipping the initial false avoids dismiss()-ing before the native view registers
 	// ("No sheet found with tag").
@@ -92,6 +96,8 @@ export function BasketSheet({
 		onClose();
 	}, [onClose]);
 
+	const count = `${itemCount} article${itemCount > 1 ? 's' : ''}`;
+
 	return (
 		<TrueSheet
 			ref={sheet}
@@ -99,50 +105,71 @@ export function BasketSheet({
 			insetAdjustment="never"
 			grabber
 			scrollableRef={list}
-			backgroundColor="#ffffff"
+			// A relative footer (the default) is pushed off-screen by a long basket. The sheet
+			// measures how much of the list the absolute one covers and insets for exactly that.
+			footerOptions={{ position: 'absolute' }}
+			scrollableOptions={{ contentInsetAdjustment: 'footer' }}
+			backgroundColor={COLORS.surface}
 			onDidDismiss={handleDidDismiss}
 			header={
-				<View style={styles.header}>
-					<Pressable
-						onPress={confirmClear}
-						disabled={itemCount === 0}
-						style={[
-							styles.clearBtn,
-							itemCount === 0 && styles.btnDisabled,
-						]}
-					>
-						<Ionicons name="trash" size={20} color="#ffffff" />
-					</Pressable>
-					<Text style={styles.title}>Panier</Text>
-					<Pressable onPress={onClose} style={styles.closeBtn}>
-						<Ionicons name="close" size={22} color="#1A1A1A" />
-					</Pressable>
-				</View>
+				<SheetHeader
+					title="Panier"
+					// Opposite "close", so emptying the basket is never a slip of the thumb.
+					left={
+						itemCount > 0 ? (
+							<IconButton
+								icon="trash-outline"
+								accessibilityLabel="Vider le panier"
+								onPress={confirmClear}
+								size={HEADER_BUTTON}
+								iconSize={20}
+							/>
+						) : undefined
+					}
+					right={
+						<CloseButton
+							accessibilityLabel="Fermer le panier"
+							onPress={onClose}
+						/>
+					}
+				/>
 			}
 			footer={
-				<View
-					style={[styles.footer, { paddingBottom: footerBottom }]}
-					onLayout={onFooterLayout}
-				>
-					<View style={styles.totalRow}>
-						<Text style={styles.totalLabel}>Total</Text>
-						<Text style={styles.totalValue}>
+				<View style={[styles.footer, { paddingBottom: footerBottom }]}>
+					<View
+						style={styles.totalRow}
+						accessible
+						accessibilityLabel={`Total ${formatEuros(totalCents)}, ${count}`}
+					>
+						<View>
+							<Text style={styles.totalLabel}>Total</Text>
+							<Text style={styles.count}>{count}</Text>
+						</View>
+						<Text
+							style={styles.totalValue}
+							maxFontSizeMultiplier={MAX_FONT_SCALE}
+						>
 							{formatEuros(totalCents)}
 						</Text>
 					</View>
-					{/* One entry point: opens the payment page (method choice). Disabled on an
-					    empty basket — there's no sale to start, so the Tap to Pay button (never
-					    shown disabled, Apple req 5.3) simply isn't presented yet. */}
+					{canSell ? null : (
+						<Text style={styles.readOnly}>
+							Consultation seule : vous n'avez pas les droits de
+							vente dans cette association.
+						</Text>
+					)}
+					{/* Disabled on an empty basket: there's no sale to start, so the Tap to Pay
+					    button (never shown disabled, Apple req 5.3) isn't presented yet. */}
 					<PrimaryButton
 						label="Paiement"
 						variant="primary"
-						disabled={itemCount === 0}
+						disabled={itemCount === 0 || !canSell}
 						onPress={onCheckout}
 						icon={
 							<Ionicons
 								name="card-outline"
 								size={20}
-								color="#ffffff"
+								color={COLORS.onBrand}
 							/>
 						}
 					/>
@@ -151,35 +178,35 @@ export function BasketSheet({
 		>
 			<ScrollView
 				ref={list}
-				style={styles.list}
-				contentContainerStyle={[
-					styles.listContent,
-					// The footer is pinned flush to the sheet bottom, so this lands the
-					// last row exactly GAP above it — matching the top.
-					{ paddingBottom: footerHeight + GAP },
-				]}
+				contentContainerStyle={styles.listContent}
 				contentInsetAdjustmentBehavior="never"
-				automaticallyAdjustsScrollIndicatorInsets={false}
-				contentInset={ZERO_INSETS}
-				scrollIndicatorInsets={ZERO_INSETS}
+				// No contentInset prop: re-rendering it would wipe the footer inset the sheet sets.
 				showsVerticalScrollIndicator={false}
 			>
-				<View style={styles.itemsWrap}>
-					{items.length === 0 ? (
-						<Text style={styles.empty}>Votre panier est vide.</Text>
-					) : (
-						items.map((item) => (
-							<BasketRow
-								key={basketLineKey(
-									item.product.id,
-									item.variant?.id ?? null,
-								)}
-								item={item}
-								onOpen={onOpenProduct}
-							/>
-						))
-					)}
-				</View>
+				{items.length === 0 ? (
+					<View style={styles.empty}>
+						<Ionicons
+							name="cart-outline"
+							size={36}
+							color={COLORS.inkFaint}
+						/>
+						<Text style={styles.emptyText}>
+							Votre panier est vide.
+						</Text>
+					</View>
+				) : (
+					items.map((item, i) => (
+						<BasketRow
+							key={basketLineKey(
+								item.product.id,
+								item.variant?.id ?? null,
+							)}
+							item={item}
+							first={i === 0}
+							onOpen={onOpenProduct}
+						/>
+					))
+				)}
 			</ScrollView>
 		</TrueSheet>
 	);
@@ -187,122 +214,104 @@ export function BasketSheet({
 
 interface BasketRowProps {
 	item: BasketItem;
+	first: boolean;
 	onOpen: (product: Product) => void;
 }
 
 /**
- * One basket line: quantity and name left, sub-total right. Tapping it opens the product's
- * detail sheet, where the quantity is edited. A variant sets both the name and the price.
+ * One basket line: name and unit price, a compact stepper ("−" at 1 removes the line), and
+ * the line total. Tapping the text opens the product's detail sheet.
  */
-function BasketRow({ item, onOpen }: BasketRowProps) {
-	const name = item.variant
-		? `${item.product.name} – ${item.variant.name}`
+function BasketRow({ item, first, onOpen }: BasketRowProps) {
+	const { increment, decrement, remove } = useBasketActions();
+	const key = basketLineKey(item.product.id, item.variant?.id ?? null);
+	const unit = linePrice(item);
+	const lineTotal = formatEuros(unit * item.quantity);
+	const fullName = item.variant
+		? `${item.product.name} ${item.variant.name}`
 		: item.product.name;
+
 	return (
-		<Pressable
-			onPress={() => onOpen(item.product)}
-			style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-		>
-			<View style={styles.left}>
-				<Text style={styles.qty}>{item.quantity}</Text>
-				<Text style={styles.name} numberOfLines={1}>
-					{name}
+		<View style={[styles.row, first && styles.rowFirst]}>
+			{/* A sibling of the stepper, not its parent, so screen readers reach both. */}
+			<Pressable
+				onPress={() => onOpen(item.product)}
+				style={({ pressed }) => [
+					styles.info,
+					pressed && styles.pressed,
+				]}
+				accessibilityRole="button"
+				accessibilityLabel={`${item.quantity} ${fullName}, ${lineTotal}`}
+				accessibilityHint="Ouvre le détail du produit"
+			>
+				<Text style={styles.name} numberOfLines={2}>
+					{item.product.name}
 				</Text>
-			</View>
-			<Text style={styles.lineTotal}>
-				{formatEuros(linePrice(item) * item.quantity)}
+				<Text style={styles.detail} numberOfLines={1}>
+					{item.variant
+						? `${item.variant.name} · ${formatEuros(unit)}`
+						: formatEuros(unit)}
+				</Text>
+			</Pressable>
+
+			<QuantityControls
+				quantity={item.quantity}
+				itemName={fullName}
+				onIncrement={() => increment(key)}
+				onDecrement={() => decrement(key)}
+				onRemove={() => remove(key)}
+			/>
+
+			<Text
+				style={styles.lineTotal}
+				maxFontSizeMultiplier={MAX_FONT_SCALE}
+				numberOfLines={1}
+			>
+				{lineTotal}
 			</Text>
-		</Pressable>
+		</View>
 	);
 }
 
 const styles = StyleSheet.create({
-	header: {
-		flexDirection: 'row',
-		alignItems: 'center',
-		justifyContent: 'space-between',
-		paddingHorizontal: 18,
-		marginHorizontal: CARD_INSET,
-		marginTop: CARD_INSET,
-		// Top padding also clears the native grabber.
-		paddingTop: 24,
-		paddingBottom: 20,
-		borderBottomWidth: 1,
-		borderBottomColor: '#E5E1DA',
-	},
-	title: SCREEN_TITLE,
-	clearBtn: {
-		width: 36,
-		height: 36,
-		borderRadius: 18,
-		backgroundColor: '#A91B3A',
-		alignItems: 'center',
-		justifyContent: 'center',
-	},
-	closeBtn: {
-		width: 36,
-		height: 36,
-		borderRadius: 18,
-		backgroundColor: '#E5E1DA',
-		alignItems: 'center',
-		justifyContent: 'center',
-	},
-	btnDisabled: { opacity: 0.4 },
-	empty: {
-		textAlign: 'center',
-		color: '#4A4A4A',
-		fontSize: 15,
-		fontFamily: FONT.regular,
-		paddingVertical: 32,
-	},
-	list: { marginHorizontal: CARD_INSET },
-	// Top gap is constant; the dynamic paddingBottom (footer height + GAP) clears the
-	// floating footer, so both ends read as GAP.
-	listContent: { paddingTop: GAP },
-	itemsWrap: { gap: 12, paddingHorizontal: 18 },
+	listContent: { paddingHorizontal: PAD, paddingBottom: SPACE.sm },
+	empty: { alignItems: 'center', gap: SPACE.md, paddingVertical: 48 },
+	emptyText: { ...TYPE.body, color: COLORS.inkMuted },
 	row: {
 		flexDirection: 'row',
 		alignItems: 'center',
-		gap: 12,
-		backgroundColor: '#ffffff',
-		borderWidth: 1,
-		borderColor: '#E5E1DA',
-		borderRadius: 14,
-		paddingHorizontal: 14,
-		paddingVertical: 14,
+		gap: SPACE.md,
+		minHeight: 68,
+		borderTopWidth: StyleSheet.hairlineWidth,
+		borderTopColor: COLORS.border,
 	},
-	rowPressed: { opacity: 0.6 },
-	left: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
-	qty: {
-		minWidth: 30,
-		textAlign: 'center',
-		fontSize: 15,
-		fontFamily: FONT.bold,
-		color: '#1A1A1A',
-		backgroundColor: '#E5E1DA',
-		borderRadius: 8,
-		paddingHorizontal: 8,
-		paddingVertical: 4,
-		overflow: 'hidden',
+	rowFirst: { borderTopWidth: 0 },
+	pressed: { opacity: 0.55 },
+	// Padded here rather than on the row, so the whole text block is the tap target.
+	info: { flex: 1, gap: 2, paddingVertical: SPACE.md },
+	name: TYPE.bodyBold,
+	detail: TYPE.caption,
+	lineTotal: {
+		...TYPE.bodyBold,
+		minWidth: 64,
+		textAlign: 'right',
 	},
-	name: { flex: 1, fontSize: 16, fontFamily: FONT.regular, color: '#1A1A1A' },
-	lineTotal: { fontSize: 16, fontFamily: FONT.bold, color: '#1A1A1A' },
+	readOnly: { ...TYPE.caption, textAlign: 'center' },
 	footer: {
-		gap: 12,
-		paddingHorizontal: 18,
-		paddingTop: 12,
-		// Flush to the sheet bottom, so the list's bottom gap is a clean footerHeight + GAP.
+		gap: SPACE.lg,
+		paddingHorizontal: PAD,
+		paddingTop: SPACE.lg,
 		// paddingBottom is dynamic, clearing the Android nav bar / iOS home indicator.
-		backgroundColor: '#ffffff',
-		marginHorizontal: CARD_INSET,
-		borderTopWidth: 1,
-		borderTopColor: '#E5E1DA',
+		backgroundColor: COLORS.surface,
+		borderTopWidth: StyleSheet.hairlineWidth,
+		borderTopColor: COLORS.border,
 	},
 	totalRow: {
 		flexDirection: 'row',
 		justifyContent: 'space-between',
 		alignItems: 'center',
 	},
-	totalLabel: { fontSize: 18, fontFamily: FONT.bold, color: '#1A1A1A' },
-	totalValue: { fontSize: 22, fontFamily: FONT.bold, color: '#1A1A1A' },
+	totalLabel: { ...TYPE.headline, fontFamily: FONT.bold },
+	count: TYPE.caption,
+	totalValue: TYPE.total,
 });

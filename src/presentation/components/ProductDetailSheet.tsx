@@ -1,9 +1,7 @@
-import { Ionicons } from '@expo/vector-icons';
 import { TrueSheet } from '@lodev09/react-native-true-sheet';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
 	Image,
-	Pressable,
 	ScrollView,
 	type ScrollViewInstance,
 	StyleSheet,
@@ -14,11 +12,14 @@ import type { Product } from '@/src/domain/models';
 import {
 	basketLineKey,
 	useBasket,
+	useBasketActions,
 } from '@/src/presentation/basket/BasketContext';
 import { formatEuros } from '@/src/presentation/money';
-import { FONT } from '../theme';
+import { COLORS, FONT, readableOn, TYPE } from '../theme';
 import { useBottomSpace } from '../useBottomSpace';
+import { CloseButton } from './IconButton';
 import { QuantityControls } from './QuantityControls';
+import { SheetHeader } from './SheetHeader';
 
 interface Props {
 	/** The product to detail, or null when the sheet is closed. */
@@ -38,7 +39,8 @@ export function ProductDetailSheet({ product, onClose }: Props) {
 	// (a product with many variants would otherwise be cut off, unscrollable).
 	const content = useRef<ScrollViewInstance>(null);
 	const presented = useRef(false);
-	const { addProduct, decrement, remove, quantityOf } = useBasket();
+	const { quantityOf } = useBasket();
+	const { addProduct, decrement, remove } = useBasketActions();
 	// `insetAdjustment="never"`, so the content clears the system bar itself (see BasketSheet).
 	const bottomPad = useBottomSpace(20);
 
@@ -81,10 +83,18 @@ export function ProductDetailSheet({ product, onClose }: Props) {
 			ref={sheet}
 			detents={['auto']}
 			grabber
-			backgroundColor="#ffffff"
+			backgroundColor={COLORS.surface}
 			insetAdjustment="never"
 			scrollableRef={content}
 			onDidDismiss={handleDidDismiss}
+			header={
+				shown ? (
+					<SheetHeader
+						title={shown.name}
+						right={<CloseButton onPress={onClose} />}
+					/>
+				) : undefined
+			}
 		>
 			<ScrollView
 				ref={content}
@@ -97,15 +107,12 @@ export function ProductDetailSheet({ product, onClose }: Props) {
 			>
 				{shown ? (
 					<>
-						<Pressable onPress={onClose} style={styles.closeBtn}>
-							<Ionicons name="close" size={22} color="#1A1A1A" />
-						</Pressable>
-
 						{shown.image ? (
 							<Image
 								source={{ uri: shown.image }}
 								style={styles.photo}
 								resizeMode="cover"
+								accessibilityIgnoresInvertColors
 							/>
 						) : (
 							<View
@@ -114,17 +121,26 @@ export function ProductDetailSheet({ product, onClose }: Props) {
 									styles.placeholder,
 									{
 										backgroundColor:
-											shown.color ?? '#A91B3A',
+											shown.color ?? COLORS.brand,
 									},
 								]}
+								accessibilityElementsHidden
+								importantForAccessibility="no-hide-descendants"
 							>
-								<Text style={styles.placeholderText}>
+								<Text
+									style={[
+										styles.placeholderText,
+										{
+											color: readableOn(
+												shown.color ?? COLORS.brand,
+											),
+										},
+									]}
+								>
 									{shown.name.charAt(0).toUpperCase()}
 								</Text>
 							</View>
 						)}
-
-						<Text style={styles.name}>{shown.name}</Text>
 
 						{variants?.length ? (
 							<View style={styles.rows}>
@@ -151,6 +167,7 @@ export function ProductDetailSheet({ product, onClose }: Props) {
 													shown.id,
 													v.id,
 												)}
+												itemName={`${shown.name} ${v.name}`}
 												onIncrement={() =>
 													addProduct(shown, v)
 												}
@@ -203,6 +220,7 @@ export function ProductDetailSheet({ product, onClose }: Props) {
 									</Text>
 									<QuantityControls
 										quantity={quantity}
+										itemName={shown.name}
 										onIncrement={() => addProduct(shown)}
 										onDecrement={() => decrement(shown.id)}
 										onRemove={() => remove(shown.id)}
@@ -236,18 +254,6 @@ const styles = StyleSheet.create({
 		alignItems: 'center',
 		gap: 16,
 	},
-	closeBtn: {
-		position: 'absolute',
-		top: 12,
-		right: 12,
-		width: 36,
-		height: 36,
-		borderRadius: 18,
-		backgroundColor: '#E5E1DA',
-		alignItems: 'center',
-		justifyContent: 'center',
-		zIndex: 1,
-	},
 	photo: {
 		width: '100%',
 		height: 200,
@@ -258,37 +264,25 @@ const styles = StyleSheet.create({
 		justifyContent: 'center',
 	},
 	placeholderText: {
-		color: '#ffffff',
 		fontSize: 80,
 		fontFamily: FONT.black,
-	},
-	name: {
-		fontSize: 24,
-		fontFamily: FONT.black,
-		color: '#1A1A1A',
-		textAlign: 'center',
 	},
 	// gap spaces the rows from the dividers between them. It adds no leading/trailing
 	// space, so the first/last rows stay flush with the container's uniform padding.
 	rows: { width: '100%', gap: 8 },
-	// Fixed-height rows (no vertical padding) so the first/last rows sit flush with the
-	// container's uniform padding — no extra space stacking at the bottom.
+	// No vertical padding, so the first/last rows sit flush with the container's uniform
+	// padding. minHeight, not height, so large text sizes grow the row instead of clipping.
 	row: {
 		flexDirection: 'row',
 		alignItems: 'center',
 		justifyContent: 'space-between',
-		height: 52,
+		minHeight: 52,
 	},
-	rowLabel: { fontSize: 16, fontFamily: FONT.regular, color: '#4A4A4A' },
-	rowValue: { fontSize: 16, fontFamily: FONT.regular, color: '#1A1A1A' },
-	rowTotal: { fontSize: 20, fontFamily: FONT.bold, color: '#1A1A1A' },
-	divider: { height: 1, backgroundColor: '#E5E1DA' },
+	rowLabel: { ...TYPE.body, fontSize: 16, color: COLORS.inkMuted },
+	rowValue: { ...TYPE.body, fontSize: 16 },
+	rowTotal: { fontSize: 20, fontFamily: FONT.bold, color: COLORS.ink },
+	divider: { height: 1, backgroundColor: COLORS.border },
 	variantInfo: { flex: 1, paddingRight: 8 },
-	variantName: { fontSize: 16, fontFamily: FONT.regular, color: '#1A1A1A' },
-	variantPrice: {
-		fontSize: 13,
-		fontFamily: FONT.regular,
-		color: '#4A4A4A',
-		marginTop: 2,
-	},
+	variantName: { ...TYPE.body, fontSize: 16 },
+	variantPrice: { ...TYPE.caption, color: COLORS.inkMuted, marginTop: 2 },
 });

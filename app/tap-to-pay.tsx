@@ -1,21 +1,29 @@
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-	Alert,
+	ActivityIndicator,
 	Platform,
-	Pressable,
 	ScrollView,
 	StyleSheet,
 	Text,
 	View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+	isTapToPayIosTooOld,
+	TAP_TO_PAY_UPDATE_IOS_MESSAGE,
+} from '@/src/presentation/checkout/tapToPaySupport';
 import { PrimaryButton } from '@/src/presentation/components/PrimaryButton';
+import { ScreenHeader } from '@/src/presentation/components/ScreenHeader';
+import { Toast } from '@/src/presentation/components/Toast';
 import { useSumUp } from '@/src/presentation/sumup/SumUpContext';
-import { FONT, SCREEN_TITLE } from '@/src/presentation/theme';
+import { COLORS, FONT, TYPE } from '@/src/presentation/theme';
 
 const IS_IOS = Platform.OS === 'ios';
+
+/** `checking` until the device answers; `unknown` when it couldn't (activation stays offered). */
+type Readiness = 'checking' | 'unknown' | 'unavailable' | 'inactive' | 'ready';
 
 /**
  * Tap to Pay on iPhone help screen — the always-available merchant education Apple's
@@ -24,24 +32,57 @@ const IS_IOS = Platform.OS === 'ios';
  *
  * "Voir la démonstration" launches Apple's own interactive education (iOS 18+, req 4.1);
  * "Activer Tap to Pay" enables it outside a sale (req 3.6), then presents that education
- * (req 4.2) and invites a first payment (req 3.9).
+ * (req 4.2) and invites a first payment (req 3.9). The device is asked on arrival, so an
+ * already-activated iPhone goes straight to the "prêt" panel.
  */
 export default function TapToPayScreen() {
 	const router = useRouter();
-	const { activateTapToPay, presentTapToPayEducation } = useSumUp();
+	const {
+		activateTapToPay,
+		presentTapToPayEducation,
+		checkTapToPayAvailability,
+	} = useSumUp();
 	const [busy, setBusy] = useState<null | 'edu' | 'activate'>(null);
-	// Swaps the activate control for the "it's ready, try it out" panel (req 3.9).
-	const [activated, setActivated] = useState(false);
+	const [readiness, setReadiness] = useState<Readiness>(
+		IS_IOS && isTapToPayIosTooOld() ? 'unavailable' : 'checking',
+	);
+	const [notice, setNotice] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!IS_IOS || isTapToPayIosTooOld()) {
+			return;
+		}
+		let live = true;
+		checkTapToPayAvailability()
+			.then((a) => {
+				if (live) {
+					setReadiness(
+						!a.available
+							? 'unavailable'
+							: a.activated
+								? 'ready'
+								: 'inactive',
+					);
+				}
+			})
+			.catch(() => {
+				if (live) {
+					setReadiness('unknown');
+				}
+			});
+		return () => {
+			live = false;
+		};
+	}, [checkTapToPayAvailability]);
 
 	const showDemo = async () => {
 		setBusy('edu');
+		setNotice(null);
 		try {
 			await presentTapToPayEducation();
 		} catch {
-			// iOS < 18 or unavailable: the written guide above covers the steps.
-			Alert.alert(
-				'Démonstration interactive indisponible',
-				"La démonstration d'Apple nécessite iOS 18 ou une version ultérieure. Les explications ci-dessus décrivent la marche à suivre.",
+			setNotice(
+				'La démonstration d’Apple nécessite iOS 18 ou une version ultérieure. Les explications ci-dessus décrivent la marche à suivre.',
 			);
 		} finally {
 			setBusy(null);
@@ -50,49 +91,139 @@ export default function TapToPayScreen() {
 
 	const activate = async () => {
 		setBusy('activate');
+		setNotice(null);
 		try {
 			const status = await activateTapToPay();
 			if (status.activated) {
-				setActivated(true);
+				setReadiness('ready');
 				// Req 4.2: present Apple's education as soon as the T&Cs are accepted.
 				// Best-effort (iOS 18+); the written guide above is the fallback.
 				try {
 					await presentTapToPayEducation();
 				} catch {}
 			} else {
-				Alert.alert(
-					'Tap to Pay sur iPhone',
-					"L'activation n'a pas été finalisée. Vous pourrez réessayer à tout moment.",
+				setNotice(
+					'L’activation n’a pas été finalisée. Vous pourrez réessayer à tout moment.',
 				);
 			}
 		} catch (e) {
-			Alert.alert(
-				'Activation impossible',
-				e instanceof Error ? e.message : String(e),
+			setNotice(
+				`Activation impossible : ${e instanceof Error ? e.message : String(e)}`,
 			);
 		} finally {
 			setBusy(null);
 		}
 	};
 
+	const demoButton = (variant: 'primary' | 'secondary') => (
+		<PrimaryButton
+			label="Voir la démonstration Apple"
+			variant={variant}
+			loading={busy === 'edu'}
+			onPress={showDemo}
+			icon={
+				<Ionicons
+					name="play-circle-outline"
+					size={20}
+					color={COLORS.onBrand}
+				/>
+			}
+		/>
+	);
+
+	const renderActions = () => {
+		if (readiness === 'checking') {
+			return (
+				<ActivityIndicator
+					color={COLORS.brand}
+					accessibilityLabel="Vérification de Tap to Pay"
+				/>
+			);
+		}
+		if (readiness === 'ready') {
+			return (
+				<>
+					<View style={styles.readyCard}>
+						<Ionicons
+							name="checkmark-circle"
+							size={30}
+							color={COLORS.success}
+						/>
+						<Text
+							style={styles.readyTitle}
+							accessibilityRole="header"
+						>
+							Tap to Pay sur iPhone est prêt
+						</Text>
+						<Text style={styles.readyText}>
+							Vous pouvez encaisser un paiement sans contact
+							directement avec cet iPhone. Faites un premier essai
+							dès maintenant.
+						</Text>
+					</View>
+					<PrimaryButton
+						label="Encaisser un paiement"
+						variant="primary"
+						onPress={() => router.dismissTo('/sell')}
+						icon={
+							<MaterialIcons
+								name="contactless"
+								size={22}
+								color={COLORS.onBrand}
+							/>
+						}
+					/>
+					{demoButton('secondary')}
+				</>
+			);
+		}
+		if (readiness === 'unavailable') {
+			return (
+				<>
+					<View style={styles.unavailableCard}>
+						<Ionicons
+							name="information-circle-outline"
+							size={26}
+							color={COLORS.inkMuted}
+						/>
+						<Text style={styles.unavailableText}>
+							{isTapToPayIosTooOld()
+								? TAP_TO_PAY_UPDATE_IOS_MESSAGE
+								: 'Tap to Pay sur iPhone n’est pas disponible sur cet appareil ou pour ce compte SumUp. Utilisez le terminal de paiement ou les espèces.'}
+						</Text>
+					</View>
+					{demoButton('secondary')}
+				</>
+			);
+		}
+		return (
+			<>
+				{demoButton('primary')}
+				<PrimaryButton
+					label="Activer Tap to Pay sur iPhone"
+					variant="secondary"
+					loading={busy === 'activate'}
+					onPress={activate}
+					icon={
+						<Ionicons
+							name="card-outline"
+							size={20}
+							color={COLORS.onBrand}
+						/>
+					}
+				/>
+				<Text style={styles.note}>
+					L’activation ouvre l’écran d’Apple pour accepter les
+					conditions de Tap to Pay sur iPhone. Elle n’est demandée
+					qu’une seule fois par appareil.
+				</Text>
+			</>
+		);
+	};
+
 	return (
 		<SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-			<View style={styles.header}>
-				<Pressable
-					onPress={() => router.back()}
-					style={styles.backBtn}
-					accessibilityRole="button"
-					accessibilityLabel="Retour"
-					hitSlop={8}
-				>
-					<Ionicons name="chevron-back" size={26} color="#1A1A1A" />
-				</Pressable>
-				<Text style={styles.title} numberOfLines={1}>
-					Tap to Pay sur iPhone
-				</Text>
-				{/* Spacer to keep the title centered against the back button. */}
-				<View style={styles.backBtn} />
-			</View>
+			<ScreenHeader title="Tap to Pay sur iPhone" />
 
 			<ScrollView
 				contentContainerStyle={styles.content}
@@ -100,18 +231,20 @@ export default function TapToPayScreen() {
 			>
 				<Text style={styles.intro}>
 					Encaissez une carte bancaire ou un paiement mobile
-					directement avec votre iPhone, sans terminal — grâce à Tap
-					to Pay sur iPhone.
+					directement avec votre iPhone, sans terminal, grâce à Tap to
+					Pay sur iPhone.
 				</Text>
 
-				<Text style={styles.sectionLabel}>Comment encaisser</Text>
+				<Text style={styles.sectionLabel} accessibilityRole="header">
+					Comment encaisser
+				</Text>
 
 				<EduRow
 					icon={
 						<MaterialIcons
 							name="contactless"
 							size={24}
-							color="#A91B3A"
+							color={COLORS.brand}
 						/>
 					}
 					title="Cartes sans contact"
@@ -122,7 +255,7 @@ export default function TapToPayScreen() {
 						<Ionicons
 							name="phone-portrait-outline"
 							size={24}
-							color="#A91B3A"
+							color={COLORS.brand}
 						/>
 					}
 					title="Apple Pay et portefeuilles numériques"
@@ -133,7 +266,7 @@ export default function TapToPayScreen() {
 						<Ionicons
 							name="keypad-outline"
 							size={24}
-							color="#A91B3A"
+							color={COLORS.brand}
 						/>
 					}
 					title="Saisie du code PIN"
@@ -144,7 +277,7 @@ export default function TapToPayScreen() {
 						<Ionicons
 							name="bluetooth-outline"
 							size={24}
-							color="#A91B3A"
+							color={COLORS.brand}
 						/>
 					}
 					title="Si une carte ne peut pas être lue"
@@ -153,85 +286,12 @@ export default function TapToPayScreen() {
 
 				{IS_IOS && (
 					<View style={styles.actions}>
-						{activated ? (
-							<>
-								<View style={styles.readyCard}>
-									<Ionicons
-										name="checkmark-circle"
-										size={30}
-										color="#16875A"
-									/>
-									<Text style={styles.readyTitle}>
-										Tap to Pay sur iPhone est prêt
-									</Text>
-									<Text style={styles.readyText}>
-										Vous pouvez encaisser un paiement sans
-										contact directement avec cet iPhone.
-										Faites un premier essai dès maintenant.
-									</Text>
-								</View>
-								<PrimaryButton
-									label="Encaisser un paiement"
-									variant="primary"
-									onPress={() => router.dismissTo('/sell')}
-									icon={
-										<MaterialIcons
-											name="contactless"
-											size={22}
-											color="#ffffff"
-										/>
-									}
-								/>
-								<PrimaryButton
-									label="Voir la démonstration Apple"
-									variant="secondary"
-									loading={busy === 'edu'}
-									onPress={showDemo}
-									icon={
-										<Ionicons
-											name="play-circle-outline"
-											size={20}
-											color="#ffffff"
-										/>
-									}
-								/>
-							</>
-						) : (
-							<>
-								<PrimaryButton
-									label="Voir la démonstration Apple"
-									variant="primary"
-									loading={busy === 'edu'}
-									onPress={showDemo}
-									icon={
-										<Ionicons
-											name="play-circle-outline"
-											size={20}
-											color="#ffffff"
-										/>
-									}
-								/>
-								<PrimaryButton
-									label="Activer Tap to Pay sur iPhone"
-									variant="secondary"
-									loading={busy === 'activate'}
-									onPress={activate}
-									icon={
-										<Ionicons
-											name="card-outline"
-											size={20}
-											color="#ffffff"
-										/>
-									}
-								/>
-								<Text style={styles.note}>
-									L'activation ouvre l'écran d'Apple pour
-									accepter les conditions de Tap to Pay sur
-									iPhone. Elle n'est demandée qu'une seule
-									fois par appareil.
-								</Text>
-							</>
-						)}
+						<Toast
+							message={notice}
+							tone="info"
+							onDismiss={() => setNotice(null)}
+						/>
+						{renderActions()}
 					</View>
 				)}
 			</ScrollView>
@@ -249,7 +309,7 @@ function EduRow({
 	text: string;
 }) {
 	return (
-		<View style={styles.row}>
+		<View style={styles.row} accessible>
 			<View style={styles.rowIcon}>{icon}</View>
 			<View style={styles.rowBody}>
 				<Text style={styles.rowTitle}>{title}</Text>
@@ -260,32 +320,18 @@ function EduRow({
 }
 
 const styles = StyleSheet.create({
-	safe: { flex: 1, backgroundColor: '#FAF7F2' },
-	header: {
-		flexDirection: 'row',
-		alignItems: 'center',
-		justifyContent: 'space-between',
-		paddingHorizontal: 12,
-		paddingVertical: 8,
-	},
-	backBtn: {
-		width: 40,
-		height: 40,
-		alignItems: 'center',
-		justifyContent: 'center',
-	},
-	title: SCREEN_TITLE,
+	safe: { flex: 1, backgroundColor: COLORS.canvas },
 	content: { padding: 20, gap: 14, paddingBottom: 40 },
 	intro: {
+		...TYPE.body,
 		fontSize: 16,
-		fontFamily: FONT.regular,
-		color: '#4A4A4A',
+		color: COLORS.inkMuted,
 		lineHeight: 23,
 	},
 	sectionLabel: {
 		fontSize: 13,
 		fontFamily: FONT.bold,
-		color: '#96275E',
+		color: COLORS.brandSecondary,
 		textTransform: 'uppercase',
 		letterSpacing: 0.8,
 		marginTop: 6,
@@ -293,49 +339,51 @@ const styles = StyleSheet.create({
 	row: {
 		flexDirection: 'row',
 		gap: 14,
-		backgroundColor: '#ffffff',
+		backgroundColor: COLORS.surface,
 		borderWidth: 1,
-		borderColor: '#E5E1DA',
+		borderColor: COLORS.border,
 		borderRadius: 14,
 		padding: 16,
 	},
 	rowIcon: { width: 28, alignItems: 'center', paddingTop: 2 },
 	rowBody: { flex: 1, gap: 4 },
-	rowTitle: { fontSize: 16, fontFamily: FONT.bold, color: '#1A1A1A' },
-	rowText: {
-		fontSize: 14,
-		fontFamily: FONT.regular,
-		color: '#4A4A4A',
-		lineHeight: 20,
-	},
+	rowTitle: TYPE.label,
+	rowText: { ...TYPE.secondary, lineHeight: 20 },
 	actions: { gap: 10, marginTop: 10 },
 	readyCard: {
 		alignItems: 'center',
 		gap: 8,
-		backgroundColor: '#E4F4EC',
+		backgroundColor: COLORS.successSoft,
 		borderWidth: 1,
-		borderColor: '#BFE6D2',
+		borderColor: COLORS.successBorder,
 		borderRadius: 14,
 		padding: 18,
 		marginBottom: 2,
 	},
 	readyTitle: {
-		fontSize: 17,
-		fontFamily: FONT.bold,
-		color: '#0F6B45',
+		...TYPE.headline,
+		color: COLORS.successInk,
 		textAlign: 'center',
 	},
 	readyText: {
-		fontSize: 14,
-		fontFamily: FONT.regular,
-		color: '#2F5D49',
+		...TYPE.secondary,
+		color: COLORS.info,
 		textAlign: 'center',
 		lineHeight: 20,
 	},
+	unavailableCard: {
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 12,
+		backgroundColor: COLORS.surface,
+		borderWidth: 1,
+		borderColor: COLORS.border,
+		borderRadius: 14,
+		padding: 16,
+	},
+	unavailableText: { ...TYPE.secondary, flex: 1, lineHeight: 20 },
 	note: {
-		fontSize: 13,
-		fontFamily: FONT.regular,
-		color: '#767676',
+		...TYPE.caption,
 		lineHeight: 18,
 		textAlign: 'center',
 		paddingHorizontal: 8,

@@ -2,13 +2,15 @@ import type { ReactNode } from 'react';
 import {
 	ActivityIndicator,
 	Pressable,
+	type StyleProp,
 	StyleSheet,
 	Text,
 	type ViewStyle,
 } from 'react-native';
-import { FONT } from '../theme';
+import { COLORS, FONT, MAX_FONT_SCALE } from '../theme';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'tertiary' | 'success';
+export type ButtonVariant =
+	'primary' | 'secondary' | 'tertiary' | 'success' | 'ghost';
 
 interface Props {
 	label: string;
@@ -16,44 +18,70 @@ interface Props {
 	variant?: ButtonVariant;
 	disabled?: boolean;
 	loading?: boolean;
+	/** Shown instead of `label` while loading, e.g. "Connexion au terminal…". */
+	loadingLabel?: string;
 	icon?: ReactNode;
-	style?: ViewStyle;
+	style?: StyleProp<ViewStyle>;
+	accessibilityHint?: string;
 }
 
-/** Full-width button with three colour variants. Used for the pay actions. */
+/** Full-width button. While loading, the label stays readable beside the spinner. */
 export function PrimaryButton({
 	label,
 	onPress,
 	variant = 'primary',
 	disabled,
 	loading,
+	loadingLabel,
 	icon,
 	style,
+	accessibilityHint,
 }: Props) {
 	const isDisabled = disabled || loading;
-	const dark = variant === 'tertiary';
+	const dark = variant === 'tertiary' || variant === 'ghost';
+	const shown = loading && loadingLabel ? loadingLabel : label;
 	return (
 		<Pressable
 			onPress={onPress}
 			disabled={isDisabled}
+			accessibilityRole="button"
+			accessibilityLabel={shown}
+			accessibilityHint={accessibilityHint}
+			accessibilityState={{ disabled: !!isDisabled, busy: !!loading }}
 			style={({ pressed }) => [
 				styles.base,
 				styles[variant],
-				isDisabled && styles.disabled,
+				isDisabled && !loading && styles.disabled,
 				pressed && styles.pressed,
 				style,
 			]}
 		>
 			{loading ? (
-				<ActivityIndicator color={dark ? '#1A1A1A' : '#ffffff'} />
+				<ActivityIndicator
+					color={
+						variant === 'ghost'
+							? COLORS.brand
+							: dark
+								? COLORS.ink
+								: COLORS.onBrand
+					}
+				/>
 			) : (
-				<>
-					{icon}
-					<Text style={[styles.label, dark && styles.labelDark]}>
-						{label}
-					</Text>
-				</>
+				icon
 			)}
+			<Text
+				style={[
+					styles.label,
+					dark && styles.labelDark,
+					variant === 'ghost' && styles.labelGhost,
+				]}
+				numberOfLines={1}
+				adjustsFontSizeToFit
+				minimumFontScale={0.8}
+				maxFontSizeMultiplier={MAX_FONT_SCALE}
+			>
+				{shown}
+			</Text>
 		</Pressable>
 	);
 }
@@ -64,18 +92,27 @@ const styles = StyleSheet.create({
 		alignItems: 'center',
 		justifyContent: 'center',
 		gap: 10,
-		paddingVertical: 16,
+		minHeight: 56,
+		paddingVertical: 14,
+		paddingHorizontal: 16,
 		borderRadius: 14,
 		width: '100%',
 	},
-	primary: { backgroundColor: '#A91B3A' },
-	secondary: { backgroundColor: '#96275E' },
-	tertiary: { backgroundColor: '#E5E1DA' },
+	primary: { backgroundColor: COLORS.brand },
+	secondary: { backgroundColor: COLORS.brandSecondary },
+	tertiary: { backgroundColor: COLORS.border },
 	// Cash: the app's "accepted" green (also the transaction-accepted badge) — cash is money
-	// in hand, so it reads as the sure, no-network settlement next to the card methods.
-	success: { backgroundColor: '#16875A' },
+	// in hand, so it reads as the sure settlement next to the card methods.
+	success: { backgroundColor: COLORS.success },
+	ghost: { backgroundColor: 'transparent' },
 	disabled: { opacity: 0.5 },
 	pressed: { opacity: 0.85 },
-	label: { color: '#ffffff', fontSize: 16, fontFamily: FONT.bold },
-	labelDark: { color: '#1A1A1A' },
+	label: {
+		flexShrink: 1,
+		color: COLORS.onBrand,
+		fontSize: 16,
+		fontFamily: FONT.bold,
+	},
+	labelDark: { color: COLORS.ink },
+	labelGhost: { color: COLORS.brand },
 });

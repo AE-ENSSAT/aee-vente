@@ -5,7 +5,7 @@ import { KEYCLOAK_CLIENT_ID, KEYCLOAK_ENDPOINTS } from '@/constants/api';
 import { USER_AGENT } from '@/constants/app';
 import { ApiError } from '@/src/api/errors';
 import { apiSession } from '@/src/api/session';
-import type { AuthService, AuthUser } from './AuthService';
+import type { AuthService, AuthUser, RestoreOutcome } from './AuthService';
 import { AUTH_REDIRECT_URI } from './redirectUri';
 import { tokenStorage } from './tokenStorage';
 
@@ -53,7 +53,7 @@ const RESTORE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 /** French wording for the OAuth error codes a merchant can actually hit. */
 const ERROR_MESSAGES: Record<string, string> = {
 	invalid_grant: 'Session expirée, reconnectez-vous.',
-	invalid_client: 'Client Keycloak inconnu — vérifiez KEYCLOAK_CLIENT_ID.',
+	invalid_client: 'Client Keycloak inconnu. Vérifiez KEYCLOAK_CLIENT_ID.',
 	unauthorized_client:
 		"Ce client Keycloak n'autorise pas ce mode de connexion (activez « Standard flow »).",
 	invalid_request: 'Requête de connexion invalide.',
@@ -77,6 +77,11 @@ export class KeycloakAuthService implements AuthService {
 
 	isAuthenticated(): boolean {
 		return apiSession.isAuthenticated;
+	}
+
+	userId(): string | null {
+		const token = apiSession.getAccessToken();
+		return token ? subjectOf(token) : null;
 	}
 
 	/**
@@ -111,25 +116,27 @@ export class KeycloakAuthService implements AuthService {
 		}
 	}
 
-	async restore(): Promise<boolean> {
+	async restore({ retry = true } = {}): Promise<RestoreOutcome> {
 		const stored = await tokenStorage.getRefreshToken();
 		if (!stored) {
-			return false;
+			return 'rejected';
 		}
 		this.refreshToken = stored;
 		// Only the refresh token is persisted. A cold start often runs before the network is
 		// up, so an unreachable Keycloak is retried; only a rejection ends the session.
+		const delays = retry ? RESTORE_RETRY_DELAYS_MS : [];
 		for (let attempt = 0; ; attempt++) {
 			try {
-				return (await this.refreshAccessToken()) !== null;
+				return (await this.refreshAccessToken()) !== null
+					? 'ok'
+					: 'rejected';
 			} catch {
-				if (attempt >= RESTORE_RETRY_DELAYS_MS.length) {
-					// Still unreachable: show the login screen but keep the stored token, so the
-					// next launch can resume.
-					return false;
+				if (attempt >= delays.length) {
+					// The stored token is kept, so a retry (or the next launch) can resume.
+					return 'unreachable';
 				}
 				await new Promise((resolve) =>
-					setTimeout(resolve, RESTORE_RETRY_DELAYS_MS[attempt]),
+					setTimeout(resolve, delays[attempt]),
 				);
 			}
 		}
@@ -274,6 +281,19 @@ export class KeycloakAuthService implements AuthService {
 		} catch (error) {
 			throw toAuthError(error);
 		}
+	}
+}
+
+/** The `sub` claim of a JWT. Read, not verified: it only labels on-device data. */
+function subjectOf(jwt: string): string | null {
+	try {
+		const payload = jwt.split('.')[1] ?? '';
+		const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+		const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+		const claims = JSON.parse(atob(padded)) as { sub?: unknown };
+		return typeof claims.sub === 'string' ? claims.sub : null;
+	} catch {
+		return null;
 	}
 }
 

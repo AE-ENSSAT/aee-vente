@@ -2,10 +2,9 @@ import { Platform } from 'react-native';
 import type { CheckoutMethod } from '@/src/services/PaymentService';
 
 /**
- * Human label for a settlement method, shared by the payment page, the transaction history
- * and the printable/QR receipt so the three never drift. Tap to Pay runs on the host device,
- * so it takes Apple's per-platform wordmark (matching the pay button); the Bluetooth reader
- * reads as a generic "terminal"; cash is "Espèces".
+ * Human label for a settlement method, shared by the pay buttons, the history and the
+ * receipt so they never drift. Tap to Pay takes Apple's exact per-platform wordmark
+ * (req 5.4).
  */
 export function paymentMethodLabel(method: CheckoutMethod): string {
 	switch (method) {

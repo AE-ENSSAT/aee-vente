@@ -96,6 +96,12 @@ export const orderService = {
 		await api.reconcileOrders();
 	},
 
+	/** Cancel a completed sale. Needs `canCancelSale`: callers handle the 403. */
+	async refund(id: string, reason?: string): Promise<SaleResponseDto> {
+		const { data } = await api.refund({ id }, reason ? { reason } : {});
+		return data;
+	},
+
 	/** The signed-in seller's own sales, newest first, all statuses. */
 	async mySales(): Promise<SaleResponseDto[]> {
 		const { data } = await api.mySales();

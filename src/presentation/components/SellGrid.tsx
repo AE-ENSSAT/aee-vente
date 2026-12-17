@@ -1,14 +1,21 @@
-import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { memo } from 'react';
+import {
+	RefreshControl,
+	ScrollView,
+	StyleSheet,
+	Text,
+	View,
+} from 'react-native';
 import type { Product, SellGrid as SellGridModel } from '@/src/domain/models';
-import { APP_MARGIN } from '../theme';
+import { APP_MARGIN, COLORS, SPACE, TYPE } from '../theme';
 import { ProductTile } from './ProductTile';
 
 const GAP = 10;
-/** The app red, for the pull-to-refresh spinner (iOS `tintColor`, Android `colors`). */
-const REFRESH_COLOR = '#A91B3A';
 
 interface Props {
 	grid: SellGridModel;
+	/** Units in the basket per product id; feeds each tile's badge. */
+	quantities: ReadonlyMap<string, number>;
 	onSelectProduct: (product: Product) => void;
 	/** Long-press a tile to open its detail sheet. */
 	onLongPressProduct?: (product: Product) => void;
@@ -35,8 +42,9 @@ const cellKey = (x: number, y: number) => `${x},${y}`;
  * A `columns` × `rows` matrix of square cells, each product at its own (x, y). Cells split
  * the row evenly (`flex: 1` + `aspectRatio: 1`), so tiles stay square at any column count.
  */
-export function SellGrid({
+export const SellGrid = memo(function SellGrid({
 	grid,
+	quantities,
 	onSelectProduct,
 	onLongPressProduct,
 	bottomInset = 0,
@@ -74,12 +82,15 @@ export function SellGrid({
 					<RefreshControl
 						refreshing={refreshing}
 						onRefresh={onRefresh}
-						tintColor={REFRESH_COLOR}
-						colors={[REFRESH_COLOR]}
+						tintColor={COLORS.brand}
+						colors={[COLORS.brand]}
 					/>
 				)
 			}
 		>
+			{grid.items.length === 0 ? (
+				<Text style={styles.empty}>Cette catégorie est vide.</Text>
+			) : null}
 			{rows.map((row) => (
 				<View key={row.key} style={styles.row}>
 					{row.cells.map((cell) => (
@@ -87,6 +98,9 @@ export function SellGrid({
 							{cell.product ? (
 								<ProductTile
 									product={cell.product}
+									quantity={
+										quantities.get(cell.product.id) ?? 0
+									}
 									onPress={onSelectProduct}
 									onLongPress={onLongPressProduct}
 								/>
@@ -97,13 +111,14 @@ export function SellGrid({
 			))}
 		</ScrollView>
 	);
-}
+});
 
 const styles = StyleSheet.create({
 	// flex:1 so the grid scrolls internally instead of squashing the pinned header.
 	scroll: { flex: 1 },
 	// paddingTop so the top row's count badges (a 4px overhang) aren't clipped.
-	content: { padding: APP_MARGIN, paddingTop: 8, gap: GAP },
+	content: { padding: APP_MARGIN, paddingTop: SPACE.sm, gap: GAP },
 	row: { flexDirection: 'row', gap: GAP },
 	cell: { flex: 1, aspectRatio: 1 },
+	empty: { ...TYPE.body, color: COLORS.inkSubtle, textAlign: 'center' },
 });

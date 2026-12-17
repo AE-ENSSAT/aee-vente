@@ -41,6 +41,18 @@ export class ApiError extends Error {
 	get isForbidden(): boolean {
 		return this.status === 403;
 	}
+
+	/** The server can't be reached or is failing: only waiting and retrying can help. */
+	get isUnreachable(): boolean {
+		return (
+			this.isNetworkError || (this.status !== null && this.status >= 500)
+		);
+	}
+}
+
+/** True for an {@link ApiError} that a "Réessayer" may fix (offline, timeout, 5xx). */
+export function isUnreachableError(error: unknown): error is ApiError {
+	return error instanceof ApiError && error.isUnreachable;
 }
 
 /** French fallbacks for the cases the server can't describe itself. */

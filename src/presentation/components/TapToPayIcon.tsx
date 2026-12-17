@@ -1,5 +1,6 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import { SymbolView } from 'expo-symbols';
+import { COLORS } from '../theme';
 
 interface Props {
 	color?: string;
@@ -11,7 +12,7 @@ interface Props {
  * Tap to Pay button — no other glyph, never the Apple logo. `expo-symbols` renders the real
  * symbol on iOS; the `fallback` covers Android, where the rule doesn't apply.
  */
-export function TapToPayIcon({ color = '#ffffff', size = 22 }: Props) {
+export function TapToPayIcon({ color = COLORS.onBrand, size = 22 }: Props) {
 	return (
 		<SymbolView
 			name="wave.3.right.circle.fill"
