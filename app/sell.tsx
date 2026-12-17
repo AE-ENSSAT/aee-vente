@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	ActivityIndicator,
+	BackHandler,
 	type NativeScrollEvent,
 	type NativeSyntheticEvent,
 	Pressable,
@@ -10,6 +11,7 @@ import {
 	type ScrollViewInstance,
 	StyleSheet,
 	Text,
+	TextInput,
 	useWindowDimensions,
 	View,
 } from 'react-native';
@@ -23,12 +25,14 @@ import { PaymentSheet } from '@/src/presentation/components/PaymentSheet';
 import { PaymentSuccessOverlay } from '@/src/presentation/components/PaymentSuccessOverlay';
 import { ProductDetailSheet } from '@/src/presentation/components/ProductDetailSheet';
 import { ReceiptPrompt } from '@/src/presentation/components/ReceiptPrompt';
+import { SearchResults } from '@/src/presentation/components/SearchResults';
 import { SellGrid } from '@/src/presentation/components/SellGrid';
 import {
 	hapticLongPress,
 	hapticRefresh,
 	hapticSuccess,
 } from '@/src/presentation/haptics';
+import { searchCatalog } from '@/src/presentation/sell/searchCatalog';
 import { useSellGrids } from '@/src/presentation/sell/useSellGrids';
 import { APP_MARGIN, FAB_GAP, FAB_SIZE, FONT } from '@/src/presentation/theme';
 import { useBottomSpace } from '@/src/presentation/useBottomSpace';
@@ -51,6 +55,26 @@ export default function SellScreen() {
 	const [receiptTxId, setReceiptTxId] = useState<string | null>(null);
 	const [showReceiptPrompt, setShowReceiptPrompt] = useState(false);
 	const [detailProduct, setDetailProduct] = useState<Product | null>(null);
+	// Null while not searching; an empty string is an open, still-blank search.
+	const [query, setQuery] = useState<string | null>(null);
+	const searching = query !== null;
+	const hits = useMemo(
+		() => (query ? searchCatalog(grids, query) : []),
+		[grids, query],
+	);
+	const closeSearch = useCallback(() => setQuery(null), []);
+
+	// Android's back button leaves the search before it leaves the screen.
+	useEffect(() => {
+		if (!searching) {
+			return;
+		}
+		const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+			closeSearch();
+			return true;
+		});
+		return () => sub.remove();
+	}, [searching, closeSearch]);
 
 	// A product with variants opens its detail sheet; a plain one goes straight in.
 	const tapProduct = useCallback(
@@ -155,24 +179,74 @@ export default function SellScreen() {
 
 	return (
 		<SafeAreaView style={styles.safe} edges={['top']}>
-			<View style={styles.header}>
-				<Text style={styles.title}>AEE Vente</Text>
-				{/* Account / settings menu: seller profile, transaction history, the
-				    Tap to Pay on iPhone help page (req 4.3), and sign out. */}
-				<Pressable
-					onPress={() => router.push('/settings')}
-					style={styles.infoBtn}
-					accessibilityRole="button"
-					accessibilityLabel="Réglages"
-					hitSlop={8}
-				>
-					<Ionicons
-						name="settings-outline"
-						size={25}
-						color="#A91B3A"
-					/>
-				</Pressable>
-			</View>
+			{searching ? (
+				<View style={styles.header}>
+					<View style={styles.searchField}>
+						<Ionicons name="search" size={18} color="#6B6B6B" />
+						<TextInput
+							value={query}
+							onChangeText={setQuery}
+							placeholder="Produit ou variante"
+							placeholderTextColor="#9A9A9A"
+							autoFocus
+							autoCorrect={false}
+							returnKeyType="search"
+							style={styles.searchInput}
+						/>
+						{query ? (
+							<Pressable
+								onPress={() => setQuery('')}
+								accessibilityRole="button"
+								accessibilityLabel="Effacer"
+								hitSlop={8}
+							>
+								<Ionicons
+									name="close-circle"
+									size={18}
+									color="#9A9A9A"
+								/>
+							</Pressable>
+						) : null}
+					</View>
+					<Pressable onPress={closeSearch} hitSlop={8}>
+						<Text style={styles.cancel}>Annuler</Text>
+					</Pressable>
+				</View>
+			) : (
+				<View style={styles.header}>
+					<Text style={styles.title}>AEE Vente</Text>
+					<View style={styles.actions}>
+						<Pressable
+							onPress={() => setQuery('')}
+							style={styles.iconBtn}
+							accessibilityRole="button"
+							accessibilityLabel="Rechercher"
+							hitSlop={8}
+						>
+							<Ionicons
+								name="search-outline"
+								size={22}
+								color="#A91B3A"
+							/>
+						</Pressable>
+						{/* Account / settings menu: seller profile, transaction history, the
+						    Tap to Pay on iPhone help page (req 4.3), and sign out. */}
+						<Pressable
+							onPress={() => router.push('/settings')}
+							style={styles.iconBtn}
+							accessibilityRole="button"
+							accessibilityLabel="Réglages"
+							hitSlop={8}
+						>
+							<Ionicons
+								name="settings-outline"
+								size={22}
+								color="#A91B3A"
+							/>
+						</Pressable>
+					</View>
+				</View>
+			)}
 
 			{loading ? (
 				<View style={styles.center}>
@@ -186,6 +260,12 @@ export default function SellScreen() {
 						Erreur de chargement : {error}
 					</Text>
 				</View>
+			) : searching ? (
+				<SearchResults
+					query={query}
+					hits={hits}
+					bottomInset={gridBottomInset}
+				/>
 			) : (
 				<>
 					<GridTabs
@@ -268,7 +348,35 @@ const styles = StyleSheet.create({
 		color: '#A91B3A',
 		letterSpacing: 0.3,
 	},
-	infoBtn: { padding: 4 },
+	actions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+	// A fixed square centres each glyph the same way, whatever its own font metrics.
+	iconBtn: {
+		width: 40,
+		height: 40,
+		borderRadius: 20,
+		alignItems: 'center',
+		justifyContent: 'center',
+		backgroundColor: '#F3E3E6',
+	},
+	searchField: {
+		flex: 1,
+		flexDirection: 'row',
+		alignItems: 'center',
+		gap: 8,
+		height: 36,
+		marginRight: 12,
+		paddingHorizontal: 12,
+		borderRadius: 12,
+		backgroundColor: '#ffffff',
+	},
+	searchInput: {
+		flex: 1,
+		paddingVertical: 0,
+		fontSize: 16,
+		fontFamily: FONT.regular,
+		color: '#1A1A1A',
+	},
+	cancel: { fontSize: 15, fontFamily: FONT.bold, color: '#A91B3A' },
 	center: {
 		flex: 1,
 		alignItems: 'center',
