@@ -471,7 +471,10 @@ Prerequisites beyond the secrets in setup step 4:
 - **Prebuild**: `ios/`/`android/` are gitignored (Expo CNG), so each job runs
   `expo prebuild` first. `BUILD_NUMBER=${{ github.run_number }}` feeds
   `ios.buildNumber` / `android.versionCode` in [app.config.js](../app.config.js) so every
-  upload is a distinct, monotonic build.
+  upload is a distinct, monotonic build. It is also the **patch of the marketing version**:
+  only `MAJOR.MINOR` of `package.json` counts (bump it by hand), and a CI build
+  ships `MAJOR.MINOR.<run_number>`. App Store Connect closes a version's train once it is
+  approved, so a fixed version would block every upload after a release.
 - **Android signing**: [plugin/withAndroidSigning.js](../plugin/withAndroidSigning.js) adds a
   `release` signing config to the generated `build.gradle`, reading the keystore creds from
   `ORG_GRADLE_PROJECT_AEE_UPLOAD_*` env. With no keystore configured it falls back to debug
@@ -500,6 +503,9 @@ Prerequisites beyond the secrets in setup step 4:
 - **Play "version code already used"** — `versionCode` is `github.run_number`, shared by both
   branches; a manual upload that consumed a higher number makes the next runs collide until
   `run_number` passes it.
+- **TestFlight "must contain a higher version" / "train … is closed"** — the version was
+  approved already. With the patch taken from `run_number` this can only come from a build
+  made outside CI (no `BUILD_NUMBER`), which ships `package.json`'s version as is.
 - **TestFlight upload succeeds, build never appears** — Apple is still processing; the lane
   sets `skip_waiting_for_build_processing`, so the workflow won't wait for it.
 - **App installs but won't open (iOS)** — the tester's device wasn't registered before the

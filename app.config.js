@@ -2,6 +2,14 @@
 // Feeds `expo.version` and the User-Agent; required here so package.json isn't bundled.
 const pkg = require('./package.json');
 
+// CI builds take their patch number from the workflow run (shared by develop and main), so
+// every store upload gets a new version and never hits an approved, closed train. Only
+// MAJOR.MINOR in package.json is bumped by hand.
+const [MAJOR, MINOR] = pkg.version.split('.');
+const VERSION = process.env.BUILD_NUMBER
+	? `${MAJOR}.${MINOR}.${process.env.BUILD_NUMBER}`
+	: pkg.version;
+
 // A separate `.dev` identity lets the test build sit on a device alongside production.
 // CI sets APP_VARIANT=dev on `develop`; that id needs its own provisioning.
 const IS_DEV = process.env.APP_VARIANT === 'dev';
@@ -15,7 +23,7 @@ module.exports = () => ({
 	expo: {
 		name: APP_NAME,
 		slug: 'aee-vente',
-		version: pkg.version,
+		version: VERSION,
 		orientation: 'portrait',
 		icon: ICON,
 		scheme: SCHEME,
@@ -118,7 +126,7 @@ module.exports = () => ({
 		extra: {
 			// Feeds the API client's User-Agent, so the runtime never imports package.json.
 			appName: pkg.name,
-			appVersion: pkg.version,
+			appVersion: VERSION,
 			// The SumUp access token is the tenant's own, fetched at runtime — never bundled.
 			sumupAffiliateKey: process.env.SUMUP_AFFILIATE_KEY ?? '',
 			// AEE Manager API + the Keycloak realm that issues its bearer tokens.
