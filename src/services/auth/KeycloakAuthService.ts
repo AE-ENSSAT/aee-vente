@@ -142,7 +142,9 @@ export class KeycloakAuthService implements AuthService {
 			clientId: KEYCLOAK_CLIENT_ID,
 			redirectUri: AUTH_REDIRECT_URI,
 			responseType: AuthSession.ResponseType.Code,
-			scopes: ['openid', 'profile', 'email'],
+			// offline_access: the refresh token outlives the realm's short SSO idle timeout,
+			// so a till left untouched between customers stays signed in.
+			scopes: ['openid', 'profile', 'email', 'offline_access'],
 			usePKCE: true,
 		});
 
