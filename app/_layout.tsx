@@ -48,7 +48,14 @@ export default function RootLayout() {
 					{/* SumUp session (logs in on mount) wraps the basket so payments are ready. */}
 					<SumUpProvider>
 						<BasketProvider>
-							<Stack screenOptions={{ headerShown: false }}>
+							{/* iOS takes the status bar style from each stack screen (view-controller
+							    based appearance), so the <StatusBar> above only reaches Android. */}
+							<Stack
+								screenOptions={{
+									headerShown: false,
+									statusBarStyle: 'dark',
+								}}
+							>
 								<Stack.Screen
 									name="transaction/[id]"
 									options={({ route }) => {
