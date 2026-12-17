@@ -24,6 +24,9 @@ module.exports = () => ({
 		ios: {
 			supportsTablet: false,
 			bundleIdentifier: BUNDLE_ID,
+			// The association's team owns both bundle ids and the Tap to Pay entitlement; left
+			// unset, Xcode picks a personal team, which cannot register them.
+			appleTeamId: 'CG7527KR3Y',
 			// CI sets BUILD_NUMBER (github.run_number) so each build is distinct.
 			buildNumber: process.env.BUILD_NUMBER ?? '1',
 			// Granted by Apple on the provisioning profile.
